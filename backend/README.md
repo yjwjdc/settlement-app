@@ -20,7 +20,7 @@ python -m pip install -e ".[dev]"
 
 | 변수 | 기본값 | 설명 |
 |---|---|---|
-| `DATABASE_URL` | `sqlite:///./settlement.db` | 개발 DB. `backend/settlement.db` (gitignore 대상) |
+| `DATABASE_URL` | `backend/settlement.db` 절대 경로의 SQLite URL | 개발 DB (gitignore 대상). 실행 위치(cwd)와 무관 |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | 허용 origin, 쉼표로 구분. 개발용 프론트 origin만 둔다 |
 
 테스트는 테스트마다 임시 디렉터리의 별도 SQLite 파일을 사용하며 개발 DB를 건드리지 않는다.

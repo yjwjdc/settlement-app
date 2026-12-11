@@ -2,9 +2,11 @@
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
-# Development SQLite file, relative to the backend/ working directory (gitignored).
-DEFAULT_DATABASE_URL = "sqlite:///./settlement.db"
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+# Development SQLite file at backend/settlement.db (gitignored), independent of the cwd.
+DEFAULT_DATABASE_URL = f"sqlite:///{(BACKEND_DIR / 'settlement.db').as_posix()}"
 # Only the Vite development server is allowed by default.
 DEFAULT_CORS_ALLOWED_ORIGINS: tuple[str, ...] = ("http://localhost:5173",)
 

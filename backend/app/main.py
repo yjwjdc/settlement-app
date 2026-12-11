@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import health
 from app.config import Settings
 from app.db import create_db_engine, create_session_factory
-from app.errors import register_error_handlers
+from app.errors import UnhandledErrorMiddleware, register_error_handlers
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -26,6 +26,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = create_session_factory(engine)
 
+    # Order matters: the middleware added last is outermost. UnhandledErrorMiddleware
+    # is added first so it runs inside CORSMiddleware and 500 responses get CORS headers.
+    app.add_middleware(UnhandledErrorMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(resolved.cors_allowed_origins),
