@@ -129,7 +129,7 @@ A회사는 제약사를 대신해 병원·약국 의약품 영업을 수행하�
 
 - `M` 기준으로 (딜러, 상품)별 기본율, 특별 수수료, 이벤트 추가율, 최종 적용률을 보여 준다.
 - 정산담당자: 전체 딜러 × 전체 상품, 제약사 수수료율 포함. 딜러: 본인 행만, 제약사 수수료율 제외.
-- 제약사·딜러로 필터할 수 있다.
+- 제약사·딜러로 필터할 수 있다. 제약사 필터 선택지는 `GET /api/pharma-companies`, 딜러 필터 선택지(정산담당자만)는 `GET /api/actors`로 얻는다.
 
 ### 6.9 화면
 
@@ -186,6 +186,7 @@ A회사는 제약사를 대신해 병원·약국 의약품 영업을 수행하�
 | GET | `/api/settlements/lines?month=&dealer_id=&status=&page=&size=` | M/D | 처방 라인 상세 |
 | POST | `/api/settlements/{month}/confirm` | M | 정산 확정 |
 | GET | `/api/rates?month=&pharma_id=&dealer_id=&page=&size=` | M/D | 수수료율 조회 |
+| GET | `/api/pharma-companies` | M/D | 제약사 목록 `[{id, name}]` (필터 선택지용, 이름순). 수수료율·소액 기준 등 다른 필드는 포함하지 않음 |
 
 ### 8.1 응답 요지
 
@@ -312,7 +313,7 @@ A회사는 제약사를 대신해 병원·약국 의약품 영업을 수행하�
 | 4 | 정산 계산 엔진(순수 도메인 로직: 6.1~6.6) + 단위 테스트 | Backend | 3 |
 | 5 | 행위자 식별·인가 의존성, `GET /api/actors`, `GET /api/settlements`, `GET /api/settlements/lines` | Backend | 4 |
 | 6 | 정산 확정 API + 스냅샷 + 확정 후 조회 전환, Clock 주입 (6.7) | Backend | 5 |
-| 7 | 수수료율 조회 API `GET /api/rates` (6.8) | Backend | 6 |
+| 7 | 수수료율 조회 API `GET /api/rates` + 제약사 목록 API `GET /api/pharma-companies` (6.8) | Backend | 6 |
 | 8 | 공통 레이아웃(사용자 선택·월 선택·새로고침·탭) + 정산 요약 화면 + 확정 버튼 | Frontend | 7 |
 | 9 | 딜러별 처방 상세 모달 (요약 테이블 행 클릭) | Frontend | 8 |
 | 10 | 수수료율 조회 화면 | Frontend | 9 |
@@ -346,3 +347,4 @@ A회사는 제약사를 대신해 병원·약국 의약품 영업을 수행하�
 
 - 사용자 승인: 승인 (2026-12-12)
 - 이후 변경은 변경 제안·영향도를 사용자에게 먼저 확인한 뒤 반영한다.
+- 변경 1 (2026-12-12, 사용자 승인): 수수료율 화면 제약사 필터 선택지를 위해 `GET /api/pharma-companies` 추가(6.8, 8장, 14장 7번). 영향: Issue 7 범위 소폭 증가, 다른 Issue 영향 없음.
