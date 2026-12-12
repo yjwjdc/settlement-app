@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatDateTimeKst, formatWon } from './format';
+import { formatCount, formatDateTimeKst, formatRate, formatWon } from './format';
 
 describe('formatWon', () => {
   it.each([
@@ -21,5 +21,23 @@ describe('formatDateTimeKst', () => {
 
   it('returns the raw value when it cannot be parsed', () => {
     expect(formatDateTimeKst('not-a-date')).toBe('not-a-date');
+  });
+});
+
+describe('formatRate', () => {
+  it('appends % to the server percent string without recomputing it', () => {
+    expect(formatRate('12.50')).toBe('12.50%');
+    expect(formatRate('0.00')).toBe('0.00%');
+  });
+
+  it('shows "-" for null', () => {
+    expect(formatRate(null)).toBe('-');
+  });
+});
+
+describe('formatCount', () => {
+  it('adds thousands separators without a unit', () => {
+    expect(formatCount(0)).toBe('0');
+    expect(formatCount(1200)).toBe('1,200');
   });
 });

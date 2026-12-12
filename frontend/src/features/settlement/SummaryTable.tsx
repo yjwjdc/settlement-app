@@ -41,7 +41,11 @@ export function SummaryTable({ view, onDealerSelect }: SummaryTableProps) {
               className="cursor-pointer border-t border-slate-200 hover:bg-slate-50"
             >
               <th scope="row" className={`${cell} text-left font-normal`}>
-                <DealerButton dealerName={row.dealerName} />
+                <DealerButton
+                  dealerId={row.dealerId}
+                  dealerName={row.dealerName}
+                  onKeyActivate={() => onDealerSelect?.(row.dealerId)}
+                />
               </th>
               <td className={cell}>{row.dealerTypeLabel}</td>
               <td className={cell}>{row.gradeName}</td>

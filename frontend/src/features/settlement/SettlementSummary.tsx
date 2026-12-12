@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import type { Actor, ActorType } from '../../api/client';
-import { ApiError, getUserMessage } from '../../api/errors';
+import { getUserMessage, isPermissionError } from '../../api/errors';
 import {
   confirmSettlement,
   fetchSettlementSummary,
@@ -10,6 +10,7 @@ import {
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { formatDateTimeKst } from '../../lib/format';
 import { DESKTOP_QUERY, useMediaQuery } from '../../lib/useMediaQuery';
+import { DealerDetailModal } from './DealerDetailModal';
 import { SummaryCards } from './SummaryCards';
 import { SummaryTable } from './SummaryTable';
 import { toSummaryView } from './summaryView';
@@ -19,17 +20,11 @@ interface SettlementSummaryProps {
   month: string;
   /** Incremented by the header refresh button to refetch the current data. */
   refreshToken: number;
-  /** Dealer row activation. The prescription detail modal is implemented in #9. */
-  onDealerSelect?: (dealerId: number) => void;
 }
 
 type LoadResult = { ok: true; data: Summary } | { ok: false; error: unknown };
 
 type Feedback = { kind: 'success' | 'error'; message: string };
-
-function isPermissionError(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 401 || error.status === 403);
-}
 
 /**
  * Settlement summary of one actor and month (spec 6.9 screen 1).
@@ -38,12 +33,7 @@ function isPermissionError(error: unknown): boolean {
  * Each load is tagged with a request key; a response for an older key is discarded and its
  * request aborted, so a late response never overwrites the latest selection.
  */
-export function SettlementSummary({
-  actor,
-  month,
-  refreshToken,
-  onDealerSelect,
-}: SettlementSummaryProps) {
+export function SettlementSummary({ actor, month, refreshToken }: SettlementSummaryProps) {
   const isDesktop = useMediaQuery(DESKTOP_QUERY, true);
   const [reloadToken, setReloadToken] = useState(0);
   const [loaded, setLoaded] = useState<{ key: string; result: LoadResult } | null>(null);
@@ -52,6 +42,8 @@ export function SettlementSummary({
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const confirmingRef = useRef(false);
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [detailDealer, setDetailDealer] = useState<{ id: number; name: string } | null>(null);
 
   const actorType: ActorType = actor.type;
   const actorId = actor.id;
@@ -76,6 +68,21 @@ export function SettlementSummary({
   function closeDialog() {
     setDialogOpen(false);
     confirmButtonRef.current?.focus();
+  }
+
+  function openDetail(dealerId: number) {
+    if (!result?.ok) return;
+    const row = result.data.rows.find((r) => r.dealer_id === dealerId);
+    if (row) setDetailDealer({ id: row.dealer_id, name: row.dealer_name });
+  }
+
+  function closeDetail() {
+    const dealerId = detailDealer?.id;
+    setDetailDealer(null);
+    // Back to the dealer control of the row that opened the modal.
+    containerRef.current
+      ?.querySelector<HTMLElement>(`[data-dealer-detail="${String(dealerId)}"]`)
+      ?.focus();
   }
 
   function submitConfirm() {
@@ -168,16 +175,16 @@ export function SettlementSummary({
             표시할 정산 데이터가 없습니다.
           </p>
         ) : isDesktop ? (
-          <SummaryTable view={view} onDealerSelect={onDealerSelect} />
+          <SummaryTable view={view} onDealerSelect={openDetail} />
         ) : (
-          <SummaryCards view={view} onDealerSelect={onDealerSelect} />
+          <SummaryCards view={view} onDealerSelect={openDetail} />
         )}
       </>
     );
   }
 
   return (
-    <div>
+    <div ref={containerRef}>
       {feedback &&
         (feedback.kind === 'error' ? (
           <p role="alert" className="mb-4 rounded border border-red-300 bg-red-50 p-3 text-sm">
@@ -199,6 +206,16 @@ export function SettlementSummary({
           confirmLabel="확정"
           onConfirm={submitConfirm}
           onCancel={closeDialog}
+        />
+      )}
+      {detailDealer && (
+        <DealerDetailModal
+          actor={{ type: actorType, id: actorId }}
+          month={month}
+          dealerId={detailDealer.id}
+          dealerName={detailDealer.name}
+          refreshToken={refreshToken}
+          onClose={closeDetail}
         />
       )}
     </div>

@@ -30,7 +30,12 @@ export function SummaryCards({ view, onDealerSelect }: SummaryCardsProps) {
           onClick={() => onDealerSelect?.(row.dealerId)}
           className="cursor-pointer rounded-lg border border-slate-200 bg-white p-4"
         >
-          <DealerButton dealerName={row.dealerName} className="text-base" />
+          <DealerButton
+            dealerId={row.dealerId}
+            dealerName={row.dealerName}
+            onKeyActivate={() => onDealerSelect?.(row.dealerId)}
+            className="text-base"
+          />
           <p className="mt-1 text-sm text-slate-600">
             {row.dealerTypeLabel} · {row.gradeName}
           </p>
