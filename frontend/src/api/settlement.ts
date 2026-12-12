@@ -14,7 +14,8 @@ export interface ActorOption {
 
 export type DealerType = 'BUSINESS' | 'EMPLOYEE';
 
-export interface DealerSettlementRow {
+/** Fields shared by manager and dealer rows. */
+interface SettlementRowBase {
   dealer_id: number;
   dealer_name: string;
   dealer_type: DealerType;
@@ -24,10 +25,19 @@ export interface DealerSettlementRow {
   income_tax: number;
   local_tax: number;
   net_payout: number;
+  /** True when this dealer's month is confirmed (row values are the snapshot). */
+  is_final: boolean;
+  /** ISO 8601 datetime with offset, `null` while the row is an estimate. */
+  confirmed_at: string | null;
 }
 
-export interface ManagerSettlementRow extends DealerSettlementRow {
+/** Dealer-actor row: no `company_revenue` and no `can_confirm` (spec 8.1). */
+export type DealerSettlementRow = SettlementRowBase;
+
+export interface ManagerSettlementRow extends SettlementRowBase {
   company_revenue: number;
+  /** Whether the server allows confirming this dealer now. Manager responses only. */
+  can_confirm: boolean;
 }
 
 export interface DealerSettlementTotals {
@@ -44,22 +54,24 @@ export interface ManagerSettlementTotals extends DealerSettlementTotals {
 
 interface SettlementSummaryBase {
   month: string;
-  is_final: boolean;
   /** ISO 8601 datetime with offset. */
   confirmable_at: string;
-  /** ISO 8601 datetime with offset, `null` while the month is an estimate. */
-  confirmed_at: string | null;
-  can_confirm: boolean;
+  /** Number of rows (server count). */
+  dealer_count: number;
+  /** Number of rows with `is_final = true` (server count). */
+  confirmed_count: number;
 }
 
 export interface DealerSettlementSummary extends SettlementSummaryBase {
   rows: DealerSettlementRow[];
   totals: DealerSettlementTotals;
+  confirmed_totals: DealerSettlementTotals;
 }
 
 export interface ManagerSettlementSummary extends SettlementSummaryBase {
   rows: ManagerSettlementRow[];
   totals: ManagerSettlementTotals;
+  confirmed_totals: ManagerSettlementTotals;
 }
 
 export type SettlementSummary = ManagerSettlementSummary | DealerSettlementSummary;
@@ -81,11 +93,16 @@ export function fetchSettlementSummary(
   return apiRequest<SettlementSummary>('/settlements', { actor, query: { month }, signal });
 }
 
-export function confirmSettlement(actor: Actor, month: string): Promise<ManagerSettlementSummary> {
-  return apiRequest<ManagerSettlementSummary>(`/settlements/${encodeURIComponent(month)}/confirm`, {
-    method: 'POST',
-    actor,
-  });
+/** Confirm one dealer's month (spec 6.7). Resolves with the updated manager summary (201). */
+export function confirmDealerSettlement(
+  actor: Actor,
+  month: string,
+  dealerId: number,
+): Promise<ManagerSettlementSummary> {
+  return apiRequest<ManagerSettlementSummary>(
+    `/settlements/${encodeURIComponent(month)}/dealers/${encodeURIComponent(String(dealerId))}/confirm`,
+    { method: 'POST', actor },
+  );
 }
 
 /** Line status codes in priority order (spec 6.1, backend `LineStatus`). Decided by the server. */
@@ -121,6 +138,8 @@ export interface SettlementLineItem {
   applied_rate: string | null;
   payout: number;
   status: LineStatus;
+  /** Whether this line's dealer is confirmed for the month (snapshot value). */
+  is_final: boolean;
 }
 
 export interface SettlementLinesPage {

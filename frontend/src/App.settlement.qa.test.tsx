@@ -10,7 +10,7 @@ import {
   mockApi,
   type RouteHandler,
 } from './test/fetchMock';
-import { ACTORS, dealerSummary, managerSummary } from './test/fixtures';
+import { ACTORS, dealerRow, dealerSummary, managerRow, managerSummary } from './test/fixtures';
 
 // QA independent verification for issue #8 (spec 4.1, 6.9, 11, AC10/AC11).
 
@@ -25,6 +25,18 @@ const actorsRoute: RouteHandler = () => jsonResponse(200, ACTORS);
 async function selectActor(value: string) {
   await screen.findByRole('option', { name: '박정산' });
   fireEvent.change(screen.getByLabelText('사용자'), { target: { value } });
+}
+
+// Spec change 3: confirmation is per dealer (row [확정] button + confirm dialog).
+const CONFIRM_PATH_1 = '/api/settlements/2026-11/dealers/1/confirm';
+
+function summaryWithKim(canConfirm: boolean) {
+  return managerSummary({ rows: [managerRow({ can_confirm: canConfirm })], dealer_count: 1 });
+}
+
+function openKimDialog() {
+  fireEvent.click(screen.getByRole('button', { name: '김딜러 정산 확정' }));
+  return screen.getByRole('alertdialog', { name: '김딜러 2026-11 정산 확정' });
 }
 
 function setViewport(desktop: boolean) {
@@ -147,10 +159,9 @@ describe('actor headers on every request', () => {
           failOnce = false;
           return errorResponse(500, 'INTERNAL_ERROR');
         }
-        return jsonResponse(200, managerSummary({ can_confirm: true }));
+        return jsonResponse(200, summaryWithKim(true));
       },
-      'POST /api/settlements/2026-11/confirm': () =>
-        jsonResponse(201, managerSummary({ is_final: true })),
+      [`POST ${CONFIRM_PATH_1}`]: () => jsonResponse(201, summaryWithKim(false)),
     });
     renderApp();
     await selectActor('MANAGER:1');
@@ -160,9 +171,8 @@ describe('actor headers on every request', () => {
     fireEvent.click(screen.getByRole('button', { name: '새로고침' }));
     await waitFor(() => expect(api.of('GET', '/api/settlements')).toHaveLength(3));
     await screen.findByRole('table');
-    fireEvent.click(screen.getByRole('button', { name: '정산 확정' }));
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '확정' }));
-    await screen.findByText('정산이 확정되었습니다.');
+    fireEvent.click(within(openKimDialog()).getByRole('button', { name: '확정' }));
+    await screen.findByText('김딜러 정산이 확정되었습니다.');
 
     const actorBound = api.requests.filter((r) => r.path !== '/api/actors');
     expect(actorBound.length).toBeGreaterThanOrEqual(5);
@@ -170,7 +180,7 @@ describe('actor headers on every request', () => {
       expect(request.headers.get('X-Actor-Type')).toBe('MANAGER');
       expect(request.headers.get('X-Actor-Id')).toBe('1');
     }
-    expect(api.of('POST', '/api/settlements/2026-11/confirm')).toHaveLength(1);
+    expect(api.of('POST', CONFIRM_PATH_1)).toHaveLength(1);
   });
 
   it('switching the actor refetches with the new actor headers', async () => {
@@ -262,65 +272,75 @@ describe('stale responses', () => {
     await waitFor(() => expect(api.of('GET', '/api/settlements')).toHaveLength(2));
 
     await act(async () => {
-      second.resolve(jsonResponse(200, managerSummary({ can_confirm: true })));
+      second.resolve(jsonResponse(200, summaryWithKim(true)));
     });
     await screen.findByRole('table');
-    expect(screen.getByRole('button', { name: '정산 확정' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '김딜러 정산 확정' })).toBeEnabled();
 
     await act(async () => {
-      first.resolve(jsonResponse(200, managerSummary({ can_confirm: false })));
+      first.resolve(jsonResponse(200, summaryWithKim(false)));
     });
-    expect(screen.getByRole('button', { name: '정산 확정' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '김딜러 정산 확정' })).toBeEnabled();
   });
 });
 
 describe('AC11: the screen trusts the server for permission and amounts', () => {
-  it('enables confirm purely from can_confirm=true (even for a dealer-shaped response)', async () => {
+  it('shows and enables the row button purely from the can_confirm field (even for a dealer-shaped response)', async () => {
+    // The button follows the presence/value of the server field, not the selected actor.
+    const row = { ...dealerRow(), can_confirm: true };
     mockApi({
       'GET /api/actors': actorsRoute,
-      'GET /api/settlements': () => jsonResponse(200, dealerSummary({ can_confirm: true })),
+      'GET /api/settlements': () => jsonResponse(200, dealerSummary({ rows: [row] })),
     });
     renderApp();
     await selectActor('DEALER:1');
     await screen.findByRole('table');
-    expect(screen.getByRole('button', { name: '정산 확정' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '김딜러 정산 확정' })).toBeEnabled();
   });
 
-  it('keeps confirm disabled for a manager when the server says can_confirm=false (past confirmable_at)', async () => {
-    mockApi({
-      'GET /api/actors': actorsRoute,
-      'GET /api/settlements': () =>
-        jsonResponse(
-          200,
-          managerSummary({ can_confirm: false, confirmable_at: '2000-01-01T00:00:00+09:00' }),
-        ),
-    });
-    renderApp();
-    await selectActor('MANAGER:1');
-    await screen.findByRole('table');
-    const button = screen.getByRole('button', { name: '정산 확정' });
-    expect(button).toBeDisabled();
-    fireEvent.click(button);
-    expect(screen.queryByRole('alertdialog')).toBeNull();
-  });
-
-  it('shows the final badge and a disabled confirm button for a confirmed month', async () => {
+  it('keeps the row button disabled for a manager when the server says can_confirm=false (past confirmable_at)', async () => {
     mockApi({
       'GET /api/actors': actorsRoute,
       'GET /api/settlements': () =>
         jsonResponse(
           200,
           managerSummary({
-            is_final: true,
-            can_confirm: false,
-            confirmed_at: '2026-12-15T09:30:00+09:00',
+            rows: [managerRow({ can_confirm: false })],
+            confirmable_at: '2000-01-01T00:00:00+09:00',
           }),
         ),
     });
     renderApp();
     await selectActor('MANAGER:1');
-    await screen.findByText('최종 정산액(2026-12-15 09:30 확정)');
-    expect(screen.getByRole('button', { name: '정산 확정' })).toBeDisabled();
+    await screen.findByRole('table');
+    const button = screen.getByRole('button', { name: '김딜러 정산 확정' });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('shows the final badge and a disabled row button for a confirmed dealer', async () => {
+    mockApi({
+      'GET /api/actors': actorsRoute,
+      'GET /api/settlements': () =>
+        jsonResponse(
+          200,
+          managerSummary({
+            confirmed_count: 1,
+            rows: [
+              managerRow({
+                is_final: true,
+                can_confirm: false,
+                confirmed_at: '2026-12-15T09:30:00+09:00',
+              }),
+            ],
+          }),
+        ),
+    });
+    renderApp();
+    await selectActor('MANAGER:1');
+    await screen.findByText('최종(2026-12-15 09:30 확정)');
+    expect(screen.getByRole('button', { name: '김딜러 정산 확정' })).toBeDisabled();
   });
 
   it('shows server totals as-is in the mobile card list and no revenue for dealer responses', async () => {
@@ -354,41 +374,41 @@ describe('AC11: the screen trusts the server for permission and amounts', () => 
     let attempt = 0;
     const api = mockApi({
       'GET /api/actors': actorsRoute,
-      'GET /api/settlements': () => jsonResponse(200, managerSummary({ can_confirm: true })),
-      'POST /api/settlements/2026-11/confirm': () => {
+      'GET /api/settlements': () => jsonResponse(200, summaryWithKim(true)),
+      [`POST ${CONFIRM_PATH_1}`]: () => {
         attempt += 1;
         return attempt === 1
           ? errorResponse(409, 'CONFIRM_TOO_EARLY')
-          : jsonResponse(201, managerSummary({ is_final: true }));
+          : jsonResponse(201, summaryWithKim(false));
       },
     });
     renderApp();
     await selectActor('MANAGER:1');
     await screen.findByRole('table');
 
-    fireEvent.click(screen.getByRole('button', { name: '정산 확정' }));
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '확정' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
+    const dialog = openKimDialog();
+    fireEvent.click(within(dialog).getByRole('button', { name: '확정' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
       '아직 정산을 확정할 수 있는 시각이 아닙니다.',
     );
     // No refetch on failure.
     expect(api.of('GET', '/api/settlements')).toHaveLength(1);
 
-    const button = screen.getByRole('button', { name: '정산 확정' });
-    expect(button).toBeEnabled();
-    fireEvent.click(button);
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '확정' }));
-    expect(await screen.findByText('정산이 확정되었습니다.')).toBeInTheDocument();
+    const submit = within(dialog).getByRole('button', { name: '확정' });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    expect(await screen.findByText('김딜러 정산이 확정되었습니다.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(api.of('POST', '/api/settlements/2026-11/confirm')).toHaveLength(2);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(api.of('POST', CONFIRM_PATH_1)).toHaveLength(2);
   });
 
   it('shows a safe message for 401 and network failure on confirm', async () => {
     let mode: 'auth' | 'network' = 'auth';
     mockApi({
       'GET /api/actors': actorsRoute,
-      'GET /api/settlements': () => jsonResponse(200, managerSummary({ can_confirm: true })),
-      'POST /api/settlements/2026-11/confirm': () => {
+      'GET /api/settlements': () => jsonResponse(200, summaryWithKim(true)),
+      [`POST ${CONFIRM_PATH_1}`]: () => {
         if (mode === 'network') throw new TypeError('Failed to fetch: secret-host:5432');
         return errorResponse(401, 'UNAUTHENTICATED');
       },
@@ -397,21 +417,20 @@ describe('AC11: the screen trusts the server for permission and amounts', () => 
     await selectActor('MANAGER:1');
     await screen.findByRole('table');
 
-    fireEvent.click(screen.getByRole('button', { name: '정산 확정' }));
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '확정' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
+    const dialog = openKimDialog();
+    fireEvent.click(within(dialog).getByRole('button', { name: '확정' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
       '사용자 정보를 확인할 수 없습니다. 사용자를 다시 선택해 주세요.',
     );
 
     mode = 'network';
-    fireEvent.click(screen.getByRole('button', { name: '정산 확정' }));
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '확정' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '확정' }));
     await waitFor(() =>
-      expect(screen.getByRole('alert')).toHaveTextContent(
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
         '서버에 연결할 수 없습니다. 네트워크 상태를 확인해 주세요.',
       ),
     );
-    expect(screen.getByRole('alert')).not.toHaveTextContent('secret-host');
+    expect(within(dialog).getByRole('alert')).not.toHaveTextContent('secret-host');
   });
 });
 
@@ -534,14 +553,13 @@ describe('tabs and responsive layout', () => {
   it('exposes labelled controls (user, month) and a labelled confirm dialog', async () => {
     mockApi({
       'GET /api/actors': actorsRoute,
-      'GET /api/settlements': () => jsonResponse(200, managerSummary({ can_confirm: true })),
+      'GET /api/settlements': () => jsonResponse(200, summaryWithKim(true)),
     });
     renderApp();
     await selectActor('MANAGER:1');
     await screen.findByRole('table');
     expect(screen.getByLabelText('사용자').tagName).toBe('SELECT');
     expect(screen.getByLabelText('정산 월')).toHaveAttribute('type', 'month');
-    fireEvent.click(screen.getByRole('button', { name: '정산 확정' }));
-    expect(screen.getByRole('alertdialog', { name: '정산 확정' })).toBeInTheDocument();
+    expect(openKimDialog()).toBeInTheDocument();
   });
 });

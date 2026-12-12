@@ -3,17 +3,17 @@ import { useEffect, useRef, useState } from 'react';
 import type { Actor, ActorType } from '../../api/client';
 import { getUserMessage, isPermissionError } from '../../api/errors';
 import {
-  confirmSettlement,
+  confirmDealerSettlement,
   fetchSettlementSummary,
   type SettlementSummary as Summary,
 } from '../../api/settlement';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
-import { formatDateTimeKst } from '../../lib/format';
+import { formatDateTimeKst, formatWon } from '../../lib/format';
 import { DESKTOP_QUERY, useMediaQuery } from '../../lib/useMediaQuery';
 import { DealerDetailModal } from './DealerDetailModal';
 import { SummaryCards } from './SummaryCards';
 import { SummaryTable } from './SummaryTable';
-import { toSummaryView } from './summaryView';
+import { toSummaryView, type SummaryViewRow } from './summaryView';
 
 interface SettlementSummaryProps {
   actor: Actor;
@@ -22,9 +22,19 @@ interface SettlementSummaryProps {
   refreshToken: number;
 }
 
-type LoadResult = { ok: true; data: Summary } | { ok: false; error: unknown };
+/** Focus the row's [확정] button, or its dealer control when the button is gone/disabled. */
+function focusRowControl(container: HTMLElement | null, dealerId: number) {
+  const confirmButton = container?.querySelector<HTMLButtonElement>(
+    `[data-confirm-dealer="${String(dealerId)}"]`,
+  );
+  if (confirmButton && !confirmButton.disabled) {
+    confirmButton.focus();
+    return;
+  }
+  container?.querySelector<HTMLElement>(`[data-dealer-detail="${String(dealerId)}"]`)?.focus();
+}
 
-type Feedback = { kind: 'success' | 'error'; message: string };
+type LoadResult = { ok: true; data: Summary } | { ok: false; error: unknown };
 
 /**
  * Settlement summary of one actor and month (spec 6.9 screen 1).
@@ -37,11 +47,14 @@ export function SettlementSummary({ actor, month, refreshToken }: SettlementSumm
   const isDesktop = useMediaQuery(DESKTOP_QUERY, true);
   const [reloadToken, setReloadToken] = useState(0);
   const [loaded, setLoaded] = useState<{ key: string; result: LoadResult } | null>(null);
-  const [dialogOpen, setDialogOpen] = useState(false);
+  // Dealer whose confirm dialog is open (spec 6.9 "확정 확인 모달").
+  const [confirmTarget, setConfirmTarget] = useState<number | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const confirmingRef = useRef(false);
-  const confirmButtonRef = useRef<HTMLButtonElement>(null);
+  // After a successful confirm the summary reloads; focus goes back to that row afterwards.
+  const pendingFocusRef = useRef<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [detailDealer, setDetailDealer] = useState<{ id: number; name: string } | null>(null);
 
@@ -65,9 +78,26 @@ export function SettlementSummary({ actor, month, refreshToken }: SettlementSumm
 
   const result = loaded?.key === requestKey ? loaded.result : null;
 
-  function closeDialog() {
-    setDialogOpen(false);
-    confirmButtonRef.current?.focus();
+  useEffect(() => {
+    const dealerId = pendingFocusRef.current;
+    if (dealerId === null || !result?.ok) return;
+    pendingFocusRef.current = null;
+    focusRowControl(containerRef.current, dealerId);
+  }, [result]);
+
+  function openConfirm(dealerId: number) {
+    if (confirmingRef.current) return;
+    setSuccessMessage(null);
+    setConfirmError(null);
+    setConfirmTarget(dealerId);
+  }
+
+  function closeConfirm() {
+    if (confirmingRef.current) return;
+    const dealerId = confirmTarget;
+    setConfirmTarget(null);
+    setConfirmError(null);
+    if (dealerId !== null) focusRowControl(containerRef.current, dealerId);
   }
 
   function openDetail(dealerId: number) {
@@ -85,20 +115,22 @@ export function SettlementSummary({ actor, month, refreshToken }: SettlementSumm
       ?.focus();
   }
 
-  function submitConfirm() {
+  function submitConfirm(row: SummaryViewRow) {
     if (confirmingRef.current) return;
     confirmingRef.current = true;
     setConfirming(true);
-    setDialogOpen(false);
-    setFeedback(null);
-    confirmSettlement({ type: actorType, id: actorId }, month)
+    setConfirmError(null);
+    confirmDealerSettlement({ type: actorType, id: actorId }, month, row.dealerId)
       .then(
         () => {
-          setFeedback({ kind: 'success', message: '정산이 확정되었습니다.' });
+          setConfirmTarget(null);
+          setSuccessMessage(`${row.dealerName} 정산이 확정되었습니다.`);
+          pendingFocusRef.current = row.dealerId;
+          // Spec 6.9: re-fetch the summary instead of trusting a local update.
           setReloadToken((token) => token + 1);
         },
         (error: unknown) => {
-          setFeedback({ kind: 'error', message: getUserMessage(error) });
+          setConfirmError(getUserMessage(error));
         },
       )
       .finally(() => {
@@ -141,72 +173,55 @@ export function SettlementSummary({ actor, month, refreshToken }: SettlementSumm
       <>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <p>
-            {summary.is_final ? (
-              <span className="inline-block rounded-full bg-emerald-100 px-3 py-1 text-sm font-medium text-emerald-800">
-                {summary.confirmed_at
-                  ? `최종 정산액(${formatDateTimeKst(summary.confirmed_at)} 확정)`
-                  : '최종 정산액'}
-              </span>
-            ) : (
-              <span className="inline-block rounded-full bg-amber-100 px-3 py-1 text-sm font-medium text-amber-800">
-                예상 정산액
-              </span>
-            )}
+            <span className="inline-block rounded-full bg-slate-100 px-3 py-1 text-sm font-medium text-slate-800">
+              {`확정 ${summary.confirmed_count} / 전체 ${summary.dealer_count}명`}
+            </span>
           </p>
-          <div className="flex flex-wrap items-center gap-3">
-            {!summary.is_final && (
-              <span className="text-sm text-slate-600">
-                확정 가능 시각: {formatDateTimeKst(summary.confirmable_at)}
-              </span>
-            )}
-            <button
-              ref={confirmButtonRef}
-              type="button"
-              disabled={!summary.can_confirm || confirming}
-              onClick={() => setDialogOpen(true)}
-              className="rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
-            >
-              {confirming ? '확정 중…' : '정산 확정'}
-            </button>
-          </div>
+          <p className="text-sm text-slate-600">
+            {`확정 가능 시각: ${formatDateTimeKst(summary.confirmable_at)}`}
+          </p>
         </div>
         {view.rows.length === 0 ? (
           <p className="rounded-lg border border-slate-200 bg-white py-8 text-center text-slate-600">
             표시할 정산 데이터가 없습니다.
           </p>
         ) : isDesktop ? (
-          <SummaryTable view={view} onDealerSelect={openDetail} />
+          <SummaryTable view={view} onDealerSelect={openDetail} onConfirmRequest={openConfirm} />
         ) : (
-          <SummaryCards view={view} onDealerSelect={openDetail} />
+          <SummaryCards view={view} onDealerSelect={openDetail} onConfirmRequest={openConfirm} />
         )}
       </>
     );
   }
 
+  const confirmRow =
+    confirmTarget !== null && result?.ok
+      ? toSummaryView(result.data).rows.find((row) => row.dealerId === confirmTarget)
+      : undefined;
+
   return (
     <div ref={containerRef}>
-      {feedback &&
-        (feedback.kind === 'error' ? (
-          <p role="alert" className="mb-4 rounded border border-red-300 bg-red-50 p-3 text-sm">
-            {feedback.message}
-          </p>
-        ) : (
-          <p
-            role="status"
-            className="mb-4 rounded border border-emerald-300 bg-emerald-50 p-3 text-sm"
-          >
-            {feedback.message}
-          </p>
-        ))}
+      {successMessage && (
+        <p
+          role="status"
+          className="mb-4 rounded border border-emerald-300 bg-emerald-50 p-3 text-sm"
+        >
+          {successMessage}
+        </p>
+      )}
       {content}
-      {dialogOpen && (
+      {confirmRow && (
         <ConfirmDialog
-          title="정산 확정"
-          description={`${month} 정산을 확정합니다. 확정 후에는 값이 고정되며 취소할 수 없습니다.`}
+          title={`${confirmRow.dealerName} ${month} 정산 확정`}
           confirmLabel="확정"
-          onConfirm={submitConfirm}
-          onCancel={closeDialog}
-        />
+          busy={confirming}
+          busyLabel="확정 중…"
+          errorMessage={confirmError}
+          onConfirm={() => submitConfirm(confirmRow)}
+          onCancel={closeConfirm}
+        >
+          <ConfirmDetails row={confirmRow} />
+        </ConfirmDialog>
       )}
       {detailDealer && (
         <DealerDetailModal
@@ -219,5 +234,28 @@ export function SettlementSummary({ actor, month, refreshToken }: SettlementSumm
         />
       )}
     </div>
+  );
+}
+
+/** Server values of the row being confirmed (spec 6.9). Nothing is computed here. */
+function ConfirmDetails({ row }: { row: SummaryViewRow }) {
+  const items: { label: string; value: string }[] = [
+    { label: '딜러명', value: row.dealerName },
+    { label: '유형', value: row.dealerTypeLabel },
+    { label: '등급', value: row.gradeName },
+    ...row.amounts.map((amount) => ({ label: amount.label, value: formatWon(amount.value) })),
+  ];
+  return (
+    <>
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-1">
+        {items.map((item) => (
+          <div key={item.label} className="contents">
+            <dt className="text-slate-600">{item.label}</dt>
+            <dd className="text-right tabular-nums">{item.value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-4 font-medium text-red-700">확정 후에는 취소할 수 없습니다.</p>
+    </>
   );
 }
