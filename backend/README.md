@@ -100,6 +100,20 @@ uvicorn app.main:create_app --factory --reload
 # 확인: GET http://127.0.0.1:8000/api/health -> {"status":"ok"}
 ```
 
+## API (Issue #5 범위)
+
+| 메서드 | 경로 | 행위자 헤더 | 설명 |
+|---|---|---|---|
+| GET | `/api/actors` | 불필요 | `[{type, id, name}]` 정산담당자 → 딜러, 각 id순 |
+| GET | `/api/settlements?month=YYYY-MM` | 필수 | 월 예상 정산 요약. 딜러는 본인 1행, `company_revenue` 필드 없음 |
+| GET | `/api/settlements/lines?month=&dealer_id=&status=&page=&size=` | 필수 | 처방 라인 상세(처방월 = M 또는 제출월 = M·처방월 ≠ M), `size` 기본 50·최대 100 |
+
+- 행위자: `X-Actor-Type: MANAGER|DEALER`, `X-Actor-Id: <양의 정수>`. 누락·형식 오류·없는 행위자는 401 `UNAUTHENTICATED`.
+  **헤더는 위조 가능하므로 보안 경계가 아니다(스펙 4.1).** 식별은 `app/actors.py`의 `get_current_actor` 한 곳에 모여 있어 인증 도입 시 교체한다.
+- 금액은 모두 `app.domain.settlement_engine.calculate_settlement` 결과다(`app/services/settlement_query.py`가 고정 횟수 쿼리로 데이터를 로드해 호출).
+- 확정·스냅샷·Clock은 #6 범위이며 현재 `is_final=false`, `confirmed_at=null`, `can_confirm=false`이다.
+- 딜러가 타인 `dealer_id`로 lines를 요청하면 존재 여부와 무관하게 403 `FORBIDDEN`, 정산담당자가 없는 `dealer_id`를 지정하면 404 `NOT_FOUND`.
+
 ## 검사
 
 ```bash
