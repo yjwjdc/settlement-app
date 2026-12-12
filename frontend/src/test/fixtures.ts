@@ -6,7 +6,9 @@ import type {
 } from '../api/rates';
 import type {
   ActorOption,
+  DealerSettlementRow,
   DealerSettlementSummary,
+  ManagerSettlementRow,
   ManagerSettlementSummary,
   SettlementLineItem,
   SettlementLinesPage,
@@ -18,29 +20,56 @@ export const ACTORS: ActorOption[] = [
   { type: 'DEALER', id: 2, name: '이딜러' },
 ];
 
+/** Manager-actor row (spec 8.1): has `company_revenue` and `can_confirm`. */
+export function managerRow(overrides: Partial<ManagerSettlementRow> = {}): ManagerSettlementRow {
+  return {
+    dealer_id: 1,
+    dealer_name: '김딜러',
+    dealer_type: 'BUSINESS',
+    grade_name: '골드',
+    prescription_total: 1000000,
+    gross_payout: 120000,
+    income_tax: 3600,
+    local_tax: 360,
+    net_payout: 116040,
+    company_revenue: 400000,
+    is_final: false,
+    confirmed_at: null,
+    can_confirm: false,
+    ...overrides,
+  };
+}
+
+/** Dealer-actor row (spec 8.1): no `company_revenue`, no `can_confirm`. */
+export function dealerRow(overrides: Partial<DealerSettlementRow> = {}): DealerSettlementRow {
+  return {
+    dealer_id: 1,
+    dealer_name: '김딜러',
+    dealer_type: 'BUSINESS',
+    grade_name: '골드',
+    prescription_total: 1000000,
+    gross_payout: 120000,
+    income_tax: 3600,
+    local_tax: 360,
+    net_payout: 116040,
+    is_final: false,
+    confirmed_at: null,
+    ...overrides,
+  };
+}
+
 export function managerSummary(
   overrides: Partial<ManagerSettlementSummary> = {},
 ): ManagerSettlementSummary {
   return {
     month: '2026-11',
-    is_final: false,
     confirmable_at: '2026-12-15T00:00:00+09:00',
-    confirmed_at: null,
-    can_confirm: false,
+    // Server counts, deliberately not derived from the rows below.
+    dealer_count: 2,
+    confirmed_count: 0,
     rows: [
-      {
-        dealer_id: 1,
-        dealer_name: '김딜러',
-        dealer_type: 'BUSINESS',
-        grade_name: '골드',
-        prescription_total: 1000000,
-        gross_payout: 120000,
-        income_tax: 3600,
-        local_tax: 360,
-        net_payout: 116040,
-        company_revenue: 400000,
-      },
-      {
+      managerRow(),
+      managerRow({
         dealer_id: 2,
         dealer_name: '이딜러',
         dealer_type: 'EMPLOYEE',
@@ -51,7 +80,7 @@ export function managerSummary(
         local_tax: 0,
         net_payout: 50000,
         company_revenue: 150000,
-      },
+      }),
     ],
     // Deliberately not the sum of the rows: the screen must show the server totals as-is.
     totals: {
@@ -62,6 +91,14 @@ export function managerSummary(
       net_payout: 7595679,
       company_revenue: 3333333,
     },
+    confirmed_totals: {
+      prescription_total: 0,
+      gross_payout: 0,
+      income_tax: 0,
+      local_tax: 0,
+      net_payout: 0,
+      company_revenue: 0,
+    },
     ...overrides,
   };
 }
@@ -71,29 +108,23 @@ export function dealerSummary(
 ): DealerSettlementSummary {
   return {
     month: '2026-11',
-    is_final: false,
     confirmable_at: '2026-12-15T00:00:00+09:00',
-    confirmed_at: null,
-    can_confirm: false,
-    rows: [
-      {
-        dealer_id: 1,
-        dealer_name: '김딜러',
-        dealer_type: 'BUSINESS',
-        grade_name: '골드',
-        prescription_total: 1000000,
-        gross_payout: 120000,
-        income_tax: 3600,
-        local_tax: 360,
-        net_payout: 116040,
-      },
-    ],
+    dealer_count: 1,
+    confirmed_count: 0,
+    rows: [dealerRow()],
     totals: {
       prescription_total: 1000000,
       gross_payout: 120000,
       income_tax: 3600,
       local_tax: 360,
       net_payout: 116040,
+    },
+    confirmed_totals: {
+      prescription_total: 0,
+      gross_payout: 0,
+      income_tax: 0,
+      local_tax: 0,
+      net_payout: 0,
     },
     ...overrides,
   };
@@ -119,6 +150,7 @@ export function settlementLine(overrides: Partial<SettlementLineItem> = {}): Set
     applied_rate: '12.50',
     payout: 150000,
     status: 'PAID',
+    is_final: false,
     ...overrides,
   };
 }
