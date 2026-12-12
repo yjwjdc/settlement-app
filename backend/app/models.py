@@ -178,18 +178,24 @@ class Prescription(Base):
 
 
 class Settlement(Base):
+    """Confirmation of one dealer's month (spec 6.7, change 3: per (month, dealer))."""
+
     __tablename__ = "settlements"
-    __table_args__ = (CheckConstraint(_month_format("month"), name="month_format"),)
+    __table_args__ = (
+        # A (month, dealer) is confirmed at most once, also under concurrent requests.
+        UniqueConstraint("month", "dealer_id"),
+        CheckConstraint(_month_format("month"), name="month_format"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    # Unique: a month is confirmed at most once, also under concurrent requests.
-    month: Mapped[str] = mapped_column(String(7), unique=True)
+    month: Mapped[str] = mapped_column(String(7))
+    dealer_id: Mapped[int] = mapped_column(ForeignKey("dealers.id"))
     confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     confirmed_by_manager_id: Mapped[int] = mapped_column(ForeignKey("managers.id"))
 
 
 class SettlementDealerResult(Base):
-    """Per-dealer snapshot of a confirmed month (display names copied, spec 7)."""
+    """Dealer snapshot of a confirmed (month, dealer) (display names copied, spec 7)."""
 
     __tablename__ = "settlement_dealer_results"
     __table_args__ = (
@@ -223,10 +229,10 @@ class SettlementDealerResult(Base):
 
 
 class SettlementLineResult(Base):
-    """Per-line snapshot of a confirmed month.
+    """Per-line snapshot of a confirmed (month, dealer).
 
     Holds every field of the prescription detail modal (dates, names, quantity, price,
-    amount, rate, payout, status) so a confirmed month renders identically after any
+    amount, rate, payout, status) so a confirmed dealer renders identically after any
     later master or prescription change (invariant 5).
     """
 

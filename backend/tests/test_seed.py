@@ -104,6 +104,7 @@ def test_seed_removes_confirmed_settlements(migrated_engine: Engine) -> None:
             Settlement(
                 id=1,
                 month="2026-10",
+                dealer_id=1,
                 confirmed_at=datetime(2026, 11, 15, tzinfo=UTC),
                 confirmed_by_manager_id=1,
             )

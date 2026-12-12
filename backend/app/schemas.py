@@ -45,7 +45,7 @@ class ActorResponse(_Response):
 # --- GET /api/settlements -----------------------------------------------------------
 
 
-class DealerSettlementRow(_Response):
+class _SettlementRowBase(_Response):
     dealer_id: int
     dealer_name: str
     dealer_type: DealerType
@@ -57,8 +57,18 @@ class DealerSettlementRow(_Response):
     net_payout: int
 
 
-class ManagerSettlementRow(DealerSettlementRow):
+class DealerSettlementRow(_SettlementRowBase):
+    """Dealer-actor row: no ``company_revenue`` and no ``can_confirm`` (spec 8.1)."""
+
+    is_final: bool
+    confirmed_at: datetime | None
+
+
+class ManagerSettlementRow(_SettlementRowBase):
     company_revenue: int
+    is_final: bool
+    confirmed_at: datetime | None
+    can_confirm: bool
 
 
 class DealerSettlementTotals(_Response):
@@ -75,20 +85,21 @@ class ManagerSettlementTotals(DealerSettlementTotals):
 
 class _SettlementSummaryBase(_Response):
     month: str
-    is_final: bool
     confirmable_at: datetime
-    confirmed_at: datetime | None
-    can_confirm: bool
+    dealer_count: int
+    confirmed_count: int
 
 
 class DealerSettlementSummary(_SettlementSummaryBase):
     rows: list[DealerSettlementRow]
     totals: DealerSettlementTotals
+    confirmed_totals: DealerSettlementTotals
 
 
 class ManagerSettlementSummary(_SettlementSummaryBase):
     rows: list[ManagerSettlementRow]
     totals: ManagerSettlementTotals
+    confirmed_totals: ManagerSettlementTotals
 
 
 # --- GET /api/settlements/lines -----------------------------------------------------
@@ -113,6 +124,7 @@ class SettlementLineItem(_Response):
     applied_rate: str | None
     payout: int
     status: LineStatus
+    is_final: bool
 
 
 class SettlementLinesPage(_Response):

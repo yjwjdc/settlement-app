@@ -1,5 +1,7 @@
 """QA for Issue #6: confirm/snapshot, rates and pharma-companies gap coverage.
 
+Confirm tests were moved to the per-dealer contract of Issue #18 (spec change 3).
+
 Spec: docs/specs/settlement.md 6.2, 6.3, 6.7, 6.8, 8, 8.1, 8.2, 9 (invariants 5-8), 10,
 15 (AC7, AC8, AC9). Complements the implementer tests (test_settlement_confirm.py,
 test_rates_api.py) without repeating them. All tests use the fixed ``clock`` fixture.
@@ -133,37 +135,50 @@ def _all_snapshot_counts(session: Session) -> tuple[int, int, int]:
 # --- AC7 -----------------------------------------------------------------------------
 
 
+def _confirm_url(dealer_id: int | str = 1, month: str = MONTH) -> str:
+    return f"/api/settlements/{month}/dealers/{dealer_id}/confirm"
+
+
+STATUS_KEYS = {"is_final", "confirmed_at", "can_confirm"}
+
+
+def _amounts(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if k not in STATUS_KEYS}
+
+
 def test_confirm_201_body_equals_following_get_and_estimate_shape(
     client: TestClient, dataset: Session, clock: FixedClock
 ) -> None:
     before = client.get(f"/api/settlements?month={MONTH}", headers=MANAGER).json()
     clock.set(CONFIRMABLE)
 
-    post = client.post(f"/api/settlements/{MONTH}/confirm", headers=MANAGER)
+    post = client.post(_confirm_url(1), headers=MANAGER)
     get = client.get(f"/api/settlements?month={MONTH}", headers=MANAGER)
 
     assert post.status_code == 201
     assert post.json() == get.json()
     assert set(post.json()) == set(before)
-    assert post.json()["rows"] == before["rows"]
+    assert [_amounts(r) for r in post.json()["rows"]] == [_amounts(r) for r in before["rows"]]
+    assert set(post.json()["rows"][0]) == set(before["rows"][0])
     assert post.json()["totals"] == before["totals"]
-    assert before["is_final"] is False
-    assert before["confirmed_at"] is None
+    assert all(r["is_final"] is False and r["confirmed_at"] is None for r in before["rows"])
+    assert [r["is_final"] for r in post.json()["rows"]] == [True, False]
 
 
 def test_rejected_confirm_attempts_leave_no_rows(
     client: TestClient, dataset: Session, clock: FixedClock
 ) -> None:
-    url = f"/api/settlements/{MONTH}/confirm"
+    url = _confirm_url(1)
     # too early
     assert client.post(url, headers=MANAGER).status_code == 409
     clock.set(CONFIRMABLE)
-    # dealer, unknown actor, invalid month: none may write anything
+    # dealer, unknown actor, unknown dealer, invalid month: none may write anything
     assert client.post(url, headers=DEALER_1).status_code == 403
     assert (
         client.post(url, headers={"X-Actor-Type": "MANAGER", "X-Actor-Id": "99"}).status_code == 401
     )
-    assert client.post("/api/settlements/2026-13/confirm", headers=MANAGER).status_code == 422
+    assert client.post(_confirm_url(999), headers=MANAGER).status_code == 404
+    assert client.post(_confirm_url(1, "2026-13"), headers=MANAGER).status_code == 422
     assert _all_snapshot_counts(dataset) == (0, 0, 0)
 
 
@@ -171,7 +186,7 @@ def test_confirm_dealer_with_invalid_month_never_writes(
     client: TestClient, dataset: Session, clock: FixedClock
 ) -> None:
     clock.set(CONFIRMABLE)
-    response = client.post("/api/settlements/bad/confirm", headers=DEALER_1)
+    response = client.post(_confirm_url(1, "bad"), headers=DEALER_1)
     assert response.status_code in (403, 422)
     assert response.json()["error"]["code"] in ("FORBIDDEN", "VALIDATION_ERROR")
     assert _all_snapshot_counts(dataset) == (0, 0, 0)
@@ -180,7 +195,7 @@ def test_confirm_dealer_with_invalid_month_never_writes(
 def test_get_on_confirm_path_is_405_with_common_error_format(
     client: TestClient, dataset: Session
 ) -> None:
-    response = client.get(f"/api/settlements/{MONTH}/confirm", headers=MANAGER)
+    response = client.get(_confirm_url(1), headers=MANAGER)
     assert response.status_code == 405
     assert response.json() == {
         "error": {"code": "METHOD_NOT_ALLOWED", "message": "허용되지 않은 요청 방식입니다."}
@@ -190,51 +205,64 @@ def test_get_on_confirm_path_is_405_with_common_error_format(
 def test_error_bodies_have_only_code_and_message_and_no_internals(
     client: TestClient, dataset: Session, clock: FixedClock
 ) -> None:
-    url = f"/api/settlements/{MONTH}/confirm"
+    url = _confirm_url(1)
     responses = [
         client.post(url, headers=MANAGER),  # too early
         client.post(url, headers=DEALER_1),  # forbidden
         client.post(url, headers={}),  # 401
-        client.post("/api/settlements/x/confirm", headers=MANAGER),  # 422
+        client.post(_confirm_url(1, "x"), headers=MANAGER),  # 422
     ]
     clock.set(CONFIRMABLE)
+    responses.append(client.post(_confirm_url(999), headers=MANAGER))  # unknown dealer
     client.post(url, headers=MANAGER)
     responses.append(client.post(url, headers=MANAGER))  # already confirmed
+    assert [r.status_code for r in responses] == [409, 403, 401, 422, 404, 409]
     for r in responses:
         body = r.json()
         assert set(body) == {"error"}
         assert set(body["error"]) == {"code", "message"}
         text = r.text.lower()
-        for leak in ("traceback", "sqlalchemy", "settlements.month", "select ", "integrity"):
+        for leak in (
+            "traceback",
+            "sqlalchemy",
+            "settlements.month",
+            "settlements.dealer_id",
+            "select ",
+            "integrity",
+        ):
             assert leak not in text
 
 
-def test_confirm_month_without_prescriptions_snapshots_every_dealer_with_zeros(
+def test_confirm_dealers_without_prescriptions_snapshot_zero_rows(
     client: TestClient, dataset: Session, clock: FixedClock
 ) -> None:
     clock.set(datetime(2026, 11, 15, tzinfo=KST))  # 2026-10 confirmable; no 2026-10 rx exist
-    response = client.post("/api/settlements/2026-10/confirm", headers=MANAGER)
+    first = client.post(_confirm_url(1, "2026-10"), headers=MANAGER)
+    response = client.post(_confirm_url(2, "2026-10"), headers=MANAGER)
 
+    assert first.status_code == 201
     assert response.status_code == 201
     body = response.json()
-    assert body["is_final"] is True
-    assert [r["dealer_id"] for r in body["rows"]] == [1, 2]
+    assert [(r["dealer_id"], r["is_final"]) for r in body["rows"]] == [(1, True), (2, True)]
     assert all(r["gross_payout"] == 0 and r["net_payout"] == 0 for r in body["rows"])
+    assert (body["dealer_count"], body["confirmed_count"]) == (2, 2)
     assert _count(dataset, SettlementLineResult) == 0
     assert _count(dataset, SettlementDealerResult) == 2
+    assert _count(dataset, Settlement) == 2
 
 
-def test_snapshot_rows_record_confirming_manager_and_time(
+def test_snapshot_rows_record_confirming_manager_dealer_and_time(
     client: TestClient, dataset: Session, clock: FixedClock
 ) -> None:
     clock.set(CONFIRMABLE)
-    assert client.post(f"/api/settlements/{MONTH}/confirm", headers=MANAGER).status_code == 201
+    assert client.post(_confirm_url(2), headers=MANAGER).status_code == 201
 
     dataset.expire_all()
     row = dataset.scalars(select(Settlement)).one()
     assert row.month == MONTH
+    assert row.dealer_id == 2
     assert row.confirmed_by_manager_id == 1
-    assert _count(dataset, SettlementLineResult) == 5
+    assert _count(dataset, SettlementLineResult) == 3
 
 
 # --- AC8 -----------------------------------------------------------------------------
@@ -244,7 +272,8 @@ def test_lines_snapshot_unchanged_after_deleting_event_and_special_rate_and_addi
     client: TestClient, dataset: Session, clock: FixedClock
 ) -> None:
     clock.set(CONFIRMABLE)
-    client.post(f"/api/settlements/{MONTH}/confirm", headers=MANAGER)
+    assert client.post(_confirm_url(1), headers=MANAGER).status_code == 201
+    assert client.post(_confirm_url(2), headers=MANAGER).status_code == 201
     summary_before = client.get(f"/api/settlements?month={MONTH}", headers=MANAGER).json()
     lines_before = client.get(
         f"/api/settlements/lines?month={MONTH}&size=100", headers=MANAGER
@@ -266,31 +295,55 @@ def test_lines_snapshot_unchanged_after_deleting_event_and_special_rate_and_addi
     ).json()
     assert summary_after == summary_before
     assert lines_after == lines_before
-    assert summary_after["is_final"] is True
-    assert summary_after["can_confirm"] is False
+    assert all(r["is_final"] is True for r in summary_after["rows"])
+    assert all(r["can_confirm"] is False for r in summary_after["rows"])
+    assert lines_after["is_final"] is True
+    assert summary_after["confirmed_totals"] == summary_after["totals"]
     # the dealer's grade name shown is the snapshot one
     assert {r["grade_name"] for r in summary_after["rows"]} == {"일반", "우수"}
 
 
-def test_dealer_view_of_confirmed_month_is_own_snapshot_only(
+def test_unconfirmed_dealer_reflects_deleted_special_rate_while_confirmed_does_not(
     client: TestClient, dataset: Session, clock: FixedClock
 ) -> None:
     clock.set(CONFIRMABLE)
-    client.post(f"/api/settlements/{MONTH}/confirm", headers=MANAGER)
+    assert client.post(_confirm_url(1), headers=MANAGER).status_code == 201
+    before = client.get(f"/api/settlements?month={MONTH}", headers=MANAGER).json()
+
+    for rate in dataset.scalars(select(SpecialRate)).all():
+        dataset.delete(rate)
+    dataset.commit()
+
+    after = client.get(f"/api/settlements?month={MONTH}", headers=MANAGER).json()
+    assert after["rows"][0] == before["rows"][0]
+    assert after["rows"][1]["is_final"] is False
+    # dealer 2 lost the 20% special rate on pharma 2 (line 3 becomes NO_RATE, line 4 5%)
+    assert after["rows"][1]["gross_payout"] < before["rows"][1]["gross_payout"]
+    lines = client.get(f"/api/settlements/lines?month={MONTH}&dealer_id=2", headers=MANAGER).json()
+    assert {i["prescription_id"]: i["status"] for i in lines["items"]}[3] == "NO_RATE"
+
+
+def test_dealer_view_of_confirmed_dealer_is_own_snapshot_only(
+    client: TestClient, dataset: Session, clock: FixedClock
+) -> None:
+    clock.set(CONFIRMABLE)
+    client.post(_confirm_url(2), headers=MANAGER)
 
     summary = client.get(f"/api/settlements?month={MONTH}", headers=DEALER_2)
     body = summary.json()
     assert summary.status_code == 200
-    assert body["is_final"] is True
-    assert body["can_confirm"] is False
-    assert body["confirmed_at"] is not None
     assert [r["dealer_id"] for r in body["rows"]] == [2]
+    assert body["rows"][0]["is_final"] is True
+    assert body["rows"][0]["confirmed_at"] is not None
+    assert "can_confirm" not in body["rows"][0]
+    assert (body["dealer_count"], body["confirmed_count"]) == (1, 1)
     assert "company_revenue" not in summary.text
 
     other = client.get(f"/api/settlements/lines?month={MONTH}&dealer_id=1", headers=DEALER_2)
     assert other.status_code == 403
     assert other.json()["error"]["code"] == "FORBIDDEN"
     own = client.get(f"/api/settlements/lines?month={MONTH}", headers=DEALER_2).json()
+    assert own["is_final"] is True
     assert {i["dealer_id"] for i in own["items"]} == {2}
     assert "company_revenue" not in str(own)
 
@@ -299,10 +352,10 @@ def test_dealer_cannot_confirm_after_confirmation_either_and_state_unchanged(
     client: TestClient, dataset: Session, clock: FixedClock
 ) -> None:
     clock.set(CONFIRMABLE)
-    client.post(f"/api/settlements/{MONTH}/confirm", headers=MANAGER)
+    client.post(_confirm_url(1), headers=MANAGER)
     counts = _all_snapshot_counts(dataset)
 
-    r = client.post(f"/api/settlements/{MONTH}/confirm", headers=DEALER_1)
+    r = client.post(_confirm_url(1), headers=DEALER_1)
     assert r.status_code == 403  # permission check precedes already-confirmed
     assert _all_snapshot_counts(dataset) == counts
 
@@ -311,15 +364,16 @@ def test_reconfirm_does_not_change_snapshot_or_confirmed_at(
     client: TestClient, dataset: Session, clock: FixedClock
 ) -> None:
     clock.set(CONFIRMABLE)
-    first = client.post(f"/api/settlements/{MONTH}/confirm", headers=MANAGER).json()
+    first = client.post(_confirm_url(1), headers=MANAGER).json()
     clock.set(datetime(2026, 12, 20, tzinfo=KST))
 
-    again = client.post(f"/api/settlements/{MONTH}/confirm", headers=MANAGER)
+    again = client.post(_confirm_url(1), headers=MANAGER)
     assert again.status_code == 409
     assert again.json()["error"]["code"] == "ALREADY_CONFIRMED"
     got = client.get(f"/api/settlements?month={MONTH}", headers=MANAGER).json()
-    assert got == first
-    assert got["confirmed_at"] == "2026-12-15T00:00:00+09:00"
+    assert got["rows"][0] == first["rows"][0]
+    assert got["rows"][0]["confirmed_at"] == "2026-12-15T00:00:00+09:00"
+    assert got["confirmed_totals"] == first["confirmed_totals"]
 
 
 def test_snapshot_lines_match_rates_api_applied_rate(
@@ -329,10 +383,12 @@ def test_snapshot_lines_match_rates_api_applied_rate(
     rates = client.get(f"/api/rates?month={MONTH}&size=100", headers=MANAGER).json()["items"]
     expected = {(i["dealer_id"], i["product_id"]): i["applied_rate"] for i in rates}
     clock.set(CONFIRMABLE)
-    client.post(f"/api/settlements/{MONTH}/confirm", headers=MANAGER)
+    client.post(_confirm_url(1), headers=MANAGER)
+    client.post(_confirm_url(2), headers=MANAGER)
 
     lines = client.get(f"/api/settlements/lines?month={MONTH}&size=100", headers=MANAGER).json()
     assert len(lines["items"]) == 5
+    assert all(line["is_final"] is True for line in lines["items"])
     for line in lines["items"]:
         assert line["applied_rate"] == expected[(line["dealer_id"], line["product_id"])]
 

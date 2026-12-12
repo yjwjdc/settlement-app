@@ -63,7 +63,7 @@ class ConfirmTooEarlyError(DomainError):
 
 
 class AlreadyConfirmedError(DomainError):
-    """The month is already confirmed (also raised for a concurrent duplicate request)."""
+    """The (month, dealer) is already confirmed (also for a concurrent duplicate request)."""
 
     status_code = 409
     code = "ALREADY_CONFIRMED"

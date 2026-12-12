@@ -119,8 +119,8 @@ def test_boundary_values_are_accepted(base: Engine) -> None:
     _insert_event(base, start_month="2026-10", end_month="2026-10", bonus_rate_bp=0)
     _exec(
         base,
-        "INSERT INTO settlements (id, month, confirmed_at, confirmed_by_manager_id)"
-        " VALUES (1, '2026-01', '2027-01-15 00:00:00', 1)",
+        "INSERT INTO settlements (id, month, dealer_id, confirmed_at, confirmed_by_manager_id)"
+        " VALUES (1, '2026-01', 1, '2027-01-15 00:00:00', 1)",
     )
 
     assert _rows(base, "SELECT count(*) FROM prescriptions")[0][0] == 1
@@ -170,8 +170,8 @@ def test_invalid_settlement_month_format_rejected(base: Engine, month: str) -> N
     with pytest.raises(IntegrityError):
         _exec(
             base,
-            "INSERT INTO settlements (month, confirmed_at, confirmed_by_manager_id)"
-            " VALUES (:m, '2027-01-15 00:00:00', 1)",
+            "INSERT INTO settlements (month, dealer_id, confirmed_at, confirmed_by_manager_id)"
+            " VALUES (:m, 1, '2027-01-15 00:00:00', 1)",
             m=month,
         )
 
@@ -272,10 +272,10 @@ def test_same_product_name_in_other_pharma_allowed(base: Engine) -> None:
     assert _rows(base, "SELECT count(*) FROM products")[0][0] == 3
 
 
-def test_settlement_month_unique(base: Engine) -> None:
+def test_settlement_month_dealer_unique(base: Engine) -> None:
     sql = (
-        "INSERT INTO settlements (month, confirmed_at, confirmed_by_manager_id)"
-        " VALUES ('2026-10', '2026-11-15 00:00:00', 1)"
+        "INSERT INTO settlements (month, dealer_id, confirmed_at, confirmed_by_manager_id)"
+        " VALUES ('2026-10', 1, '2026-11-15 00:00:00', 1)"
     )
     _exec(base, sql)
     with pytest.raises(IntegrityError):
@@ -287,9 +287,20 @@ def test_settlement_requires_existing_manager(base: Engine) -> None:
     with pytest.raises(IntegrityError):
         _exec(
             base,
-            "INSERT INTO settlements (month, confirmed_at, confirmed_by_manager_id)"
-            " VALUES ('2026-10', '2026-11-15 00:00:00', 999)",
+            "INSERT INTO settlements (month, dealer_id, confirmed_at, confirmed_by_manager_id)"
+            " VALUES ('2026-10', 1, '2026-11-15 00:00:00', 999)",
         )
+
+
+def test_settlement_requires_existing_dealer(base: Engine) -> None:
+    for dealer_id in (999, None):
+        with pytest.raises(IntegrityError):
+            _exec(
+                base,
+                "INSERT INTO settlements (month, dealer_id, confirmed_at, confirmed_by_manager_id)"
+                " VALUES ('2026-10', :d, '2026-11-15 00:00:00', 1)",
+                d=dealer_id,
+            )
 
 
 def test_prescription_indexes_exist(migrated_engine: Engine) -> None:
@@ -305,8 +316,8 @@ def test_prescription_indexes_exist(migrated_engine: Engine) -> None:
 def test_snapshot_unique_constraints(base: Engine) -> None:
     _exec(
         base,
-        "INSERT INTO settlements (id, month, confirmed_at, confirmed_by_manager_id)"
-        " VALUES (1, '2026-10', '2026-11-15 00:00:00', 1)",
+        "INSERT INTO settlements (id, month, dealer_id, confirmed_at, confirmed_by_manager_id)"
+        " VALUES (1, '2026-10', 1, '2026-11-15 00:00:00', 1)",
     )
     dealer_sql = (
         "INSERT INTO settlement_dealer_results (settlement_id, dealer_id, dealer_name,"
@@ -587,8 +598,8 @@ def test_seed_twice_keeps_row_counts_and_ids(seeded: Engine) -> None:
 def test_seed_clears_leftover_snapshot_rows(seeded: Engine) -> None:
     _exec(
         seeded,
-        "INSERT INTO settlements (id, month, confirmed_at, confirmed_by_manager_id)"
-        " VALUES (1, '2026-10', '2026-11-15 00:00:00', 1)",
+        "INSERT INTO settlements (id, month, dealer_id, confirmed_at, confirmed_by_manager_id)"
+        " VALUES (1, '2026-10', 1, '2026-11-15 00:00:00', 1)",
     )
 
     reset_and_seed(seeded)

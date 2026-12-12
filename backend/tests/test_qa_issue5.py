@@ -475,9 +475,12 @@ def test_december_summary_confirmable_at_is_january_15_kst(
     body = client.get("/api/settlements", params={"month": "2026-12"}, headers=MANAGER).json()
 
     assert body["confirmable_at"] == "2027-01-15T00:00:00+09:00"
-    assert body["is_final"] is False
-    assert body["confirmed_at"] is None
-    assert body["can_confirm"] is False
+    assert body["confirmed_count"] == 0
+    assert body["dealer_count"] == len(body["rows"]) > 0
+    for row in body["rows"]:
+        assert row["is_final"] is False
+        assert row["confirmed_at"] is None
+        assert row["can_confirm"] is False
 
 
 def test_late_submission_in_january_is_other_month_with_zero_payout(
@@ -588,9 +591,10 @@ def test_month_without_prescriptions_dealer_gets_one_zero_row(
     ("method", "path"),
     [
         ("post", "/api/settlements/confirm"),
-        # /api/settlements/{month}/confirm, /api/rates and /api/pharma-companies became
-        # in scope with issue #6 (spec 8) and are covered by test_settlement_confirm.py
-        # and test_rates_api.py.
+        # The month-level confirm endpoint was removed by spec change 3 (Issue #18);
+        # per-dealer confirm, /api/rates and /api/pharma-companies are covered by
+        # test_settlement_confirm.py and test_rates_api.py.
+        ("post", "/api/settlements/2026-11/confirm"),
     ],
 )
 def test_out_of_scope_endpoints_are_not_exposed(
