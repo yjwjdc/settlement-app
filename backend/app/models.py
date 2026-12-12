@@ -25,33 +25,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
 
+# Enumerations and month helpers live in the pure domain package; re-exported here so
+# existing ``from app.models import ...`` imports keep working.
+from app.domain.enums import ApprovalStatus as ApprovalStatus
+from app.domain.enums import DealerType as DealerType
+from app.domain.enums import LineStatus as LineStatus
+from app.domain.months import month_of as month_of
+
 NAME_LENGTH = 100
-
-
-class DealerType(StrEnum):
-    EMPLOYEE = "EMPLOYEE"  # 근로소득자: 원천징수 없음
-    BUSINESS = "BUSINESS"  # 개인사업자: 3% + 지방소득세
-
-
-class ApprovalStatus(StrEnum):
-    PENDING = "PENDING"
-    APPROVED = "APPROVED"
-    REJECTED = "REJECTED"
-
-
-class LineStatus(StrEnum):
-    """Settlement line status (spec 6.1), in priority order."""
-
-    NOT_APPROVED = "NOT_APPROVED"
-    OTHER_MONTH = "OTHER_MONTH"
-    NO_RATE = "NO_RATE"
-    BELOW_MINIMUM = "BELOW_MINIMUM"
-    PAID = "PAID"
-
-
-def month_of(value: date) -> str:
-    """Return the ``YYYY-MM`` month of a date."""
-    return f"{value.year:04d}-{value.month:02d}"
 
 
 def _month_format(column: str) -> str:
