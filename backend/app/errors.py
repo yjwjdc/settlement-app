@@ -34,6 +34,26 @@ class DomainError(Exception):
         super().__init__(self.message)
 
 
+class UnauthenticatedError(DomainError):
+    """Actor headers missing, malformed or naming an unknown actor (spec 8.2)."""
+
+    status_code = 401
+    code = "UNAUTHENTICATED"
+    message = "사용자를 확인할 수 없습니다. 사용자를 다시 선택해 주세요."
+
+
+class ForbiddenError(DomainError):
+    status_code = 403
+    code = "FORBIDDEN"
+    message = "요청한 데이터에 접근할 권한이 없습니다."
+
+
+class NotFoundError(DomainError):
+    status_code = 404
+    code = "NOT_FOUND"
+    message = "요청한 리소스를 찾을 수 없습니다."
+
+
 def error_response(
     status_code: int, code: str, message: str, headers: Mapping[str, str] | None = None
 ) -> JSONResponse:

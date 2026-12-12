@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import health
+from app.api import actors, health, settlements
 from app.config import Settings
 from app.db import create_db_engine, create_session_factory
 from app.errors import UnhandledErrorMiddleware, register_error_handlers
@@ -37,4 +37,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     register_error_handlers(app)
     app.include_router(health.router, prefix="/api")
+    app.include_router(actors.router, prefix="/api")
+    app.include_router(settlements.router, prefix="/api")
     return app
