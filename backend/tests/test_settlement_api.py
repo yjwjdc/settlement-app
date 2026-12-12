@@ -232,16 +232,16 @@ def test_manager_summary_has_every_dealer_and_company_revenue(
 
     assert response.status_code == 200
     body = response.json()
+    open_row = {"is_final": False, "confirmed_at": None, "can_confirm": False}
     assert body == {
         "month": MONTH,
-        "is_final": False,
         "confirmable_at": "2026-12-15T00:00:00+09:00",
-        "confirmed_at": None,
-        "can_confirm": False,
+        "dealer_count": 3,
+        "confirmed_count": 0,
         "rows": [
-            {**DEALER_1_ROW, "company_revenue": 50_000},
-            {**DEALER_2_ROW, "company_revenue": 63_999},
-            {**DEALER_3_ROW, "company_revenue": 0},
+            {**DEALER_1_ROW, "company_revenue": 50_000, **open_row},
+            {**DEALER_2_ROW, "company_revenue": 63_999, **open_row},
+            {**DEALER_3_ROW, "company_revenue": 0, **open_row},
         ],
         "totals": {
             "prescription_total": 304_999,
@@ -250,6 +250,14 @@ def test_manager_summary_has_every_dealer_and_company_revenue(
             "local_tax": 29,
             "net_payout": 21_671,
             "company_revenue": 113_999,
+        },
+        "confirmed_totals": {
+            "prescription_total": 0,
+            "gross_payout": 0,
+            "income_tax": 0,
+            "local_tax": 0,
+            "net_payout": 0,
+            "company_revenue": 0,
         },
     }
 
@@ -269,17 +277,20 @@ def test_dealer_summary_has_only_own_row_and_no_company_revenue(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["rows"] == [row]
+    assert body["rows"] == [{**row, "is_final": False, "confirmed_at": None}]
     assert "company_revenue" not in body["rows"][0]
+    assert "can_confirm" not in body["rows"][0]
     assert "company_revenue" not in body["totals"]
+    assert "company_revenue" not in body["confirmed_totals"]
     assert "company_revenue" not in response.text
     assert body["totals"] == {
         key: row[key]
         for key in ("prescription_total", "gross_payout", "income_tax", "local_tax", "net_payout")
     }
-    assert body["can_confirm"] is False
-    assert body["is_final"] is False
-    assert body["confirmed_at"] is None
+    assert body["confirmed_totals"] == dict.fromkeys(body["totals"], 0)
+    assert (body["dealer_count"], body["confirmed_count"]) == (1, 0)
+    for removed in ("can_confirm", "is_final", "confirmed_at"):
+        assert removed not in body
 
 
 def test_dealer_without_lines_gets_zero_row(client: TestClient, dataset: Session) -> None:
@@ -288,7 +299,7 @@ def test_dealer_without_lines_gets_zero_row(client: TestClient, dataset: Session
     )
 
     assert response.status_code == 200
-    assert response.json()["rows"] == [DEALER_3_ROW]
+    assert response.json()["rows"] == [{**DEALER_3_ROW, "is_final": False, "confirmed_at": None}]
 
 
 @pytest.mark.parametrize(
@@ -381,6 +392,7 @@ def test_line_item_fields_match_spec(client: TestClient, dataset: Session) -> No
         "applied_rate": "10.00",
         "payout": 2_000,
         "status": "PAID",
+        "is_final": False,
     }
     # AC13: submitted in M, prescribed in another month -> OTHER_MONTH, 0 won, no rate.
     assert items[4]["status"] == "OTHER_MONTH"

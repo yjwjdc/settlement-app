@@ -1,18 +1,20 @@
-"""Settlement queries (spec 6.1-6.7, 8.1): estimated months and confirmed snapshots.
+"""Settlement queries (spec 6.1-6.7, 8.1): live estimates mixed with per-dealer snapshots.
 
-- Unconfirmed month: load the month, run ``calculate_settlement`` and shape the result
-  (``is_final = false``). Amounts always come from the engine.
-- Confirmed month (a ``settlements`` row exists): return the stored snapshot
-  (``is_final = true``) so later master or prescription changes never alter it
-  (invariant 5).
+Confirmation is per (month, dealer) (spec 6.7, change 3):
+
+- A confirmed dealer (a ``settlements`` row exists for (month, dealer)) is shown from its
+  stored snapshot (``is_final = true``), so later master or prescription changes never
+  alter it (invariant 5).
+- Every other dealer is calculated live by the engine (``is_final = false``).
 
 Authorization (#5) is identical for both: dealers see only their own data and never
-``company_revenue``.
+``company_revenue`` or ``can_confirm``.
 
 Every request runs a fixed number of queries regardless of data size (no N+1): each
 table needed is loaded with one statement.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -20,7 +22,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.actors import Actor
-from app.domain.enums import LineStatus
+from app.domain.enums import DealerType, LineStatus
 from app.domain.months import KST, confirmable_at, month_date_range, month_of
 from app.domain.settlement_engine import (
     DealerInput,
@@ -47,7 +49,6 @@ from app.models import (
     SpecialRate,
 )
 from app.schemas import (
-    DealerSettlementRow,
     DealerSettlementSummary,
     DealerSettlementTotals,
     ManagerSettlementRow,
@@ -57,6 +58,8 @@ from app.schemas import (
     SettlementLinesPage,
     format_rate_bp,
 )
+
+AMOUNT_FIELDS = ("prescription_total", "gross_payout", "income_tax", "local_tax", "net_payout")
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,12 +163,7 @@ def calculate_month(session: Session, month: str, dealer_id: int | None) -> Mont
     )
 
 
-# --- snapshot helpers ---------------------------------------------------------------
-
-
-def find_settlement(session: Session, month: str) -> Settlement | None:
-    """The confirmation of ``month``, or ``None`` while it is still an estimate."""
-    return session.scalar(select(Settlement).where(Settlement.month == month))
+# --- datetime helpers ---------------------------------------------------------------
 
 
 def to_db_datetime(value: datetime) -> datetime:
@@ -180,97 +178,159 @@ def from_db_datetime(value: datetime) -> datetime:
     return value.astimezone(KST)
 
 
-def _can_confirm(actor: Actor, month: str, settlement: Settlement | None, now: datetime) -> bool:
-    """Manager, month not yet confirmed and its confirmable time reached (spec 6.7)."""
-    return actor.is_manager and settlement is None and now >= confirmable_at(month)
-
-
 # --- GET /api/settlements -----------------------------------------------------------
 
 
-def _shape_summary(
-    actor: Actor,
-    *,
-    month: str,
-    settlement: Settlement | None,
-    now: datetime,
-    rows: list[ManagerSettlementRow],
-) -> ManagerSettlementSummary | DealerSettlementSummary:
-    """Build the response; dealer responses are built without any company revenue field."""
-    common = {
-        "month": month,
-        "is_final": settlement is not None,
-        "confirmable_at": confirmable_at(month),
-        "confirmed_at": None if settlement is None else from_db_datetime(settlement.confirmed_at),
-        "can_confirm": _can_confirm(actor, month, settlement, now),
-    }
-    totals = {
-        key: sum(getattr(row, key) for row in rows)
-        for key in ("prescription_total", "gross_payout", "income_tax", "local_tax", "net_payout")
-    }
-    if not actor.is_manager:
-        return DealerSettlementSummary(
-            **common,
-            rows=[
-                DealerSettlementRow(**row.model_dump(exclude={"company_revenue"})) for row in rows
-            ],
-            totals=DealerSettlementTotals(**totals),
-        )
-    return ManagerSettlementSummary(
-        **common,
-        rows=rows,
-        totals=ManagerSettlementTotals(
-            **totals, company_revenue=sum(row.company_revenue for row in rows)
-        ),
-    )
+@dataclass(frozen=True, slots=True)
+class _Row:
+    """One summary row before authorization shaping; ``confirmed_at`` None = estimate."""
+
+    dealer_id: int
+    dealer_name: str
+    dealer_type: DealerType
+    grade_name: str
+    prescription_total: int
+    gross_payout: int
+    income_tax: int
+    local_tax: int
+    net_payout: int
+    company_revenue: int
+    confirmed_at: datetime | None
 
 
-def _estimated_rows(
+def _confirmed_rows(
     session: Session, month: str, dealer_id: int | None
-) -> list[ManagerSettlementRow]:
-    data = calculate_month(session, month, dealer_id)
-    return [
-        ManagerSettlementRow(
-            dealer_id=r.dealer_id,
-            dealer_name=data.dealers[r.dealer_id][0].name,
-            dealer_type=r.dealer_type,
-            grade_name=data.dealers[r.dealer_id][1],
-            prescription_total=r.prescription_total,
-            gross_payout=r.gross_payout,
-            income_tax=r.income_tax,
-            local_tax=r.local_tax,
-            net_payout=r.net_payout,
-            company_revenue=r.company_revenue,
-        )
-        for r in data.result.dealers
-    ]
-
-
-def _snapshot_rows(
-    session: Session, settlement: Settlement, dealer_id: int | None
-) -> list[ManagerSettlementRow]:
+) -> dict[int, tuple[Settlement, SettlementDealerResult | None]]:
+    """Confirmed dealers of ``month`` (optionally one dealer) with their snapshot row."""
     query = (
-        select(SettlementDealerResult)
-        .where(SettlementDealerResult.settlement_id == settlement.id)
-        .order_by(SettlementDealerResult.dealer_id)
+        select(Settlement, SettlementDealerResult)
+        .outerjoin(
+            SettlementDealerResult,
+            and_(
+                SettlementDealerResult.settlement_id == Settlement.id,
+                SettlementDealerResult.dealer_id == Settlement.dealer_id,
+            ),
+        )
+        .where(Settlement.month == month)
     )
     if dealer_id is not None:
-        query = query.where(SettlementDealerResult.dealer_id == dealer_id)
-    return [
-        ManagerSettlementRow(
-            dealer_id=r.dealer_id,
-            dealer_name=r.dealer_name,
-            dealer_type=r.dealer_type,
-            grade_name=r.grade_name,
-            prescription_total=r.prescription_total,
-            gross_payout=r.gross_payout,
-            income_tax=r.income_tax,
-            local_tax=r.local_tax,
-            net_payout=r.net_payout,
-            company_revenue=r.company_revenue,
+        query = query.where(Settlement.dealer_id == dealer_id)
+    return {
+        settlement.dealer_id: (settlement, result) for settlement, result in session.execute(query)
+    }
+
+
+def _summary_rows(session: Session, month: str, dealer_id: int | None) -> list[_Row]:
+    """Every dealer (or one): snapshot values when confirmed, live engine values otherwise."""
+    confirmed = _confirmed_rows(session, month, dealer_id)
+    data = calculate_month(session, month, dealer_id)
+    rows: list[_Row] = []
+    for r in data.result.dealers:
+        settlement, snapshot = confirmed.get(r.dealer_id, (None, None))
+        confirmed_at = None if settlement is None else settlement.confirmed_at
+        if snapshot is not None:
+            rows.append(
+                _Row(
+                    dealer_id=snapshot.dealer_id,
+                    dealer_name=snapshot.dealer_name,
+                    dealer_type=snapshot.dealer_type,
+                    grade_name=snapshot.grade_name,
+                    prescription_total=snapshot.prescription_total,
+                    gross_payout=snapshot.gross_payout,
+                    income_tax=snapshot.income_tax,
+                    local_tax=snapshot.local_tax,
+                    net_payout=snapshot.net_payout,
+                    company_revenue=snapshot.company_revenue,
+                    confirmed_at=confirmed_at,
+                )
+            )
+            continue
+        # Live values. A confirmation always writes its snapshot row in the same
+        # transaction, so a confirmed dealer without one only exists in corrupted data.
+        rows.append(
+            _Row(
+                dealer_id=r.dealer_id,
+                dealer_name=data.dealers[r.dealer_id][0].name,
+                dealer_type=r.dealer_type,
+                grade_name=data.dealers[r.dealer_id][1],
+                prescription_total=r.prescription_total,
+                gross_payout=r.gross_payout,
+                income_tax=r.income_tax,
+                local_tax=r.local_tax,
+                net_payout=r.net_payout,
+                company_revenue=r.company_revenue,
+                confirmed_at=confirmed_at,
+            )
         )
-        for r in session.scalars(query)
-    ]
+    return rows
+
+
+def _sum(rows: Iterable[_Row], field: str) -> int:
+    return sum(getattr(row, field) for row in rows)
+
+
+def _shape_summary(
+    actor: Actor, *, month: str, now: datetime, rows: list[_Row]
+) -> ManagerSettlementSummary | DealerSettlementSummary:
+    """Build the response; dealer responses have no company revenue nor can_confirm."""
+    confirmable = confirmable_at(month)
+    final_rows = [row for row in rows if row.confirmed_at is not None]
+    common = {
+        "month": month,
+        "confirmable_at": confirmable,
+        "dealer_count": len(rows),
+        "confirmed_count": len(final_rows),
+    }
+
+    def status(row: _Row) -> dict[str, object]:
+        if row.confirmed_at is None:
+            return {"is_final": False, "confirmed_at": None}
+        return {"is_final": True, "confirmed_at": from_db_datetime(row.confirmed_at)}
+
+    def amounts(row: _Row) -> dict[str, object]:
+        return {
+            "dealer_id": row.dealer_id,
+            "dealer_name": row.dealer_name,
+            "dealer_type": row.dealer_type,
+            "grade_name": row.grade_name,
+            **{field: getattr(row, field) for field in AMOUNT_FIELDS},
+        }
+
+    def totals(selected: list[_Row]) -> dict[str, int]:
+        return {field: _sum(selected, field) for field in AMOUNT_FIELDS}
+
+    if not actor.is_manager:
+        return DealerSettlementSummary.model_validate(
+            {
+                **common,
+                "rows": [{**amounts(row), **status(row)} for row in rows],
+                "totals": DealerSettlementTotals(**totals(rows)),
+                "confirmed_totals": DealerSettlementTotals(**totals(final_rows)),
+            }
+        )
+    time_reached = now >= confirmable
+    return ManagerSettlementSummary.model_validate(
+        {
+            **common,
+            "rows": [
+                ManagerSettlementRow.model_validate(
+                    {
+                        **amounts(row),
+                        "company_revenue": row.company_revenue,
+                        **status(row),
+                        "can_confirm": time_reached and row.confirmed_at is None,
+                    }
+                )
+                for row in rows
+            ],
+            "totals": ManagerSettlementTotals(
+                **totals(rows), company_revenue=_sum(rows, "company_revenue")
+            ),
+            "confirmed_totals": ManagerSettlementTotals(
+                **totals(final_rows), company_revenue=_sum(final_rows, "company_revenue")
+            ),
+        }
+    )
 
 
 def get_settlement_summary(
@@ -278,17 +338,14 @@ def get_settlement_summary(
 ) -> ManagerSettlementSummary | DealerSettlementSummary:
     """Monthly summary: every dealer for a manager, only the actor's own row for a dealer.
 
-    A confirmed month returns its snapshot; a dealer added after the confirmation has no
-    row in it.
+    Confirmed dealers come from their snapshot, the others are calculated live.
     """
     dealer_id = None if actor.is_manager else actor.id
-    settlement = find_settlement(session, month)
-    rows = (
-        _estimated_rows(session, month, dealer_id)
-        if settlement is None
-        else _snapshot_rows(session, settlement, dealer_id)
-    )
-    return _shape_summary(actor, month=month, settlement=settlement, now=now, rows=rows)
+    rows = _summary_rows(session, month, dealer_id)
+    return _shape_summary(actor, month=month, now=now, rows=rows)
+
+
+# --- GET /api/settlements/lines -----------------------------------------------------
 
 
 def authorized_dealer_id(actor: Actor, dealer_id: int | None) -> int | None:
@@ -303,14 +360,19 @@ def authorized_dealer_id(actor: Actor, dealer_id: int | None) -> int | None:
 
 
 def _snapshot_lines(
-    session: Session, settlement: Settlement, dealer_id: int | None, status: LineStatus | None
+    session: Session, month: str, dealer_id: int | None, status: LineStatus | None
 ) -> list[SettlementLineItem]:
-    query = select(SettlementLineResult).where(SettlementLineResult.settlement_id == settlement.id)
+    """Snapshot lines of every confirmed dealer of ``month`` (optionally one dealer)."""
+    query = (
+        select(SettlementLineResult)
+        .join(Settlement, SettlementLineResult.settlement_id == Settlement.id)
+        .where(Settlement.month == month)
+    )
     if dealer_id is not None:
-        query = query.where(SettlementLineResult.dealer_id == dealer_id)
+        query = query.where(Settlement.dealer_id == dealer_id)
     if status is not None:
         query = query.where(SettlementLineResult.status == status)
-    items = [
+    return [
         SettlementLineItem(
             prescription_id=r.prescription_id,
             dealer_id=r.dealer_id,
@@ -330,23 +392,20 @@ def _snapshot_lines(
             applied_rate=format_rate_bp(r.applied_rate_bp),
             payout=r.payout,
             status=r.status,
+            is_final=True,
         )
         for r in session.scalars(query)
     ]
-    # Same order as the engine: prescription month, dealer id, line id.
-    items.sort(key=lambda i: (i.prescription_month, i.dealer_id, i.prescription_id))
-    return items
 
 
-def _estimated_lines(
-    session: Session, month: str, dealer_id: int | None, status: LineStatus | None
+def _live_lines(
+    data: MonthData, confirmed: set[int], status: LineStatus | None
 ) -> list[SettlementLineItem]:
-    data = calculate_month(session, month, dealer_id)
-    if dealer_id is not None and dealer_id not in data.dealers:
-        raise NotFoundError("요청한 딜러를 찾을 수 없습니다.")
+    """Engine lines of dealers that are not confirmed (their snapshot replaces them)."""
     items: list[SettlementLineItem] = []
-    # The engine already orders lines by (prescription month, dealer id, line id).
     for r in data.result.lines:
+        if r.dealer_id in confirmed:
+            continue
         if status is not None and r.status is not status:
             continue
         prescription = data.prescriptions[r.prescription_id]
@@ -370,6 +429,7 @@ def _estimated_lines(
                 applied_rate=format_rate_bp(r.applied_rate_bp),
                 payout=r.payout,
                 status=r.status,
+                is_final=False,
             )
         )
     return items
@@ -387,20 +447,34 @@ def get_settlement_lines(
 ) -> SettlementLinesPage:
     """Prescription lines of ``month`` (spec 6.1) ordered by prescription month, dealer, id.
 
-    A confirmed month returns its snapshot lines (``is_final = true``).
+    Lines of confirmed dealers come from their snapshot (item ``is_final = true``), the
+    others are calculated live. The top-level ``is_final`` is the requested dealer's state,
+    or, without a dealer, true only when every dealer is confirmed (spec 8.1).
     """
     target = authorized_dealer_id(actor, dealer_id)
-    settlement = find_settlement(session, month)
-    if settlement is None:
-        lines = _estimated_lines(session, month, target, status)
+    confirmed_query = select(Settlement.dealer_id).where(Settlement.month == month)
+    if target is not None:
+        confirmed_query = confirmed_query.where(Settlement.dealer_id == target)
+    confirmed = set(session.scalars(confirmed_query))
+
+    data = calculate_month(session, month, target)
+    if target is not None and target not in data.dealers:
+        raise NotFoundError("요청한 딜러를 찾을 수 없습니다.")
+    if target is not None:
+        is_final = target in confirmed
     else:
-        if target is not None and session.get(Dealer, target) is None:
-            raise NotFoundError("요청한 딜러를 찾을 수 없습니다.")
-        lines = _snapshot_lines(session, settlement, target, status)
+        is_final = bool(data.dealers) and confirmed >= set(data.dealers)
+
+    lines = _live_lines(data, confirmed, status)
+    if confirmed:
+        lines += _snapshot_lines(session, month, target, status)
+    # Same order as the engine: prescription month, dealer id, line id.
+    lines.sort(key=lambda i: (i.prescription_month, i.dealer_id, i.prescription_id))
+
     offset = (page - 1) * size
     return SettlementLinesPage(
         month=month,
-        is_final=settlement is not None,
+        is_final=is_final,
         page=page,
         size=size,
         total=len(lines),

@@ -100,14 +100,14 @@ uvicorn app.main:create_app --factory --reload
 # 확인: GET http://127.0.0.1:8000/api/health -> {"status":"ok"}
 ```
 
-## API (Issue #5, #6 범위)
+## API (Issue #5, #6, #18 범위)
 
 | 메서드 | 경로 | 행위자 헤더 | 설명 |
 |---|---|---|---|
 | GET | `/api/actors` | 불필요 | `[{type, id, name}]` 정산담당자 → 딜러, 각 id순 |
-| GET | `/api/settlements?month=YYYY-MM` | 필수 | 월 정산 요약(미확정: 예상, 확정: 스냅샷). 딜러는 본인 1행, `company_revenue` 필드 없음 |
-| GET | `/api/settlements/lines?month=&dealer_id=&status=&page=&size=` | 필수 | 처방 라인 상세(처방월 = M 또는 제출월 = M·처방월 ≠ M), `size` 기본 50·최대 100. 확정 월은 스냅샷 |
-| POST | `/api/settlements/{month}/confirm` | 필수(정산담당자) | 정산 확정 → 201 + 확정 요약(`is_final=true`) |
+| GET | `/api/settlements?month=YYYY-MM` | 필수 | 월 정산 요약. 딜러별로 확정 딜러는 스냅샷, 미확정 딜러는 예상. `dealer_count`·`confirmed_count`, `totals`(전체)·`confirmed_totals`(확정 행만). 딜러는 본인 1행, `company_revenue`·행 `can_confirm` 필드 없음 |
+| GET | `/api/settlements/lines?month=&dealer_id=&status=&page=&size=` | 필수 | 처방 라인 상세(처방월 = M 또는 제출월 = M·처방월 ≠ M), `size` 기본 50·최대 100. 확정 딜러의 라인은 스냅샷, 항목·최상위 `is_final` |
+| POST | `/api/settlements/{month}/dealers/{dealer_id}/confirm` | 필수(정산담당자) | 딜러별 정산 확정 → 201 + 갱신된 월 요약(정산담당자 형식, 해당 행 `is_final=true`) |
 | GET | `/api/rates?month=&pharma_id=&dealer_id=&page=&size=` | 필수 | (딜러, 상품)별 기본율·특별 수수료·이벤트 추가율·적용률. 정산담당자만 `company_rate` |
 | GET | `/api/pharma-companies` | 필수 | `[{id, name}]` 이름순 (필터 선택지) |
 
@@ -116,16 +116,20 @@ uvicorn app.main:create_app --factory --reload
 - 금액은 모두 `app.domain.settlement_engine.calculate_settlement` 결과다(`app/services/settlement_query.py`가 고정 횟수 쿼리로 데이터를 로드해 호출).
 - 딜러가 타인 `dealer_id`로 lines·rates를 요청하면 존재 여부와 무관하게 403 `FORBIDDEN`, 정산담당자가 없는 `dealer_id`를 지정하면 404 `NOT_FOUND`(rates는 없는 `pharma_id`도 404).
 
-### 정산 확정 (스펙 6.7)
+### 정산 확정 (스펙 6.7, 변경 3: 딜러별)
 
 - 현재 시각은 `app/clock.py`의 `get_clock` 의존성(Asia/Seoul, 실제 시각)으로 얻는다. 테스트는
   `app.dependency_overrides[get_clock]`로 `FixedClock`을 주입한다(`tests/conftest.py`의 `clock` fixture).
-- 확정 가능 시각 = M 다음 달 15일 00:00 KST. 그 전이면 409 `CONFIRM_TOO_EARLY`, 이미 확정된 월은 409 `ALREADY_CONFIRMED`
-  (동시 요청이 `settlements.month` unique에 걸린 경우도 같은 오류), 딜러는 403 `FORBIDDEN`.
-- 계산과 스냅샷 저장(`settlements`, `settlement_dealer_results`, `settlement_line_results`)은 한 트랜잭션이며 실패 시 전부 롤백된다.
+- 확정 단위는 (월, 딜러). 검사 순서: 딜러 행위자 403 `FORBIDDEN` → 없는 딜러 404 `NOT_FOUND` →
+  이미 확정된 (월, 딜러) 409 `ALREADY_CONFIRMED`(동시 요청이 `(month, dealer_id)` unique에 걸린 경우도 같은 오류) →
+  확정 가능 시각(M 다음 달 15일 00:00 KST) 전 409 `CONFIRM_TOO_EARLY`. 처방이 없는 0원 딜러도 확정할 수 있다.
+- 그 딜러의 계산과 스냅샷 저장(`settlements` 1행, `settlement_dealer_results` 1행, 그 딜러의 `settlement_line_results`)은
+  한 트랜잭션이며 실패 시 전부 롤백된다. 다른 딜러에는 영향이 없다.
 - `confirmed_at`은 UTC로 저장하고 응답에서는 KST(`+09:00`)로 표시한다.
-- `can_confirm` = 정산담당자 && 미확정 && 현재 시각 ≥ `confirmable_at`.
-- 확정 월 조회는 스냅샷을 반환하므로 확정 후 추가된 딜러는 그 월 요약에 행이 없다.
+- 행 `can_confirm`(정산담당자 응답에만) = 그 딜러 미확정 && 현재 시각 ≥ `confirmable_at`.
+- lines 최상위 `is_final`: `dealer_id` 지정(딜러 행위자는 본인) 시 그 딜러 확정 여부, 미지정 시 딜러가 1명 이상이고 전원 확정일 때만 true.
+- migration `0002`는 기존 월 단위 확정을 스냅샷이 있는 딜러별 확정으로 나누고(스냅샷 값 불변), 딜러 스냅샷이 없는 월 확정은 삭제한다.
+  downgrade는 같은 월의 딜러별 확정을 가장 작은 id 행으로 합친다.
 
 ### 수수료율 조회 (스펙 6.8)
 

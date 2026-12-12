@@ -15,7 +15,7 @@ from app.schemas import (
     Month,
     SettlementLinesPage,
 )
-from app.services.settlement_confirm import confirm_settlement
+from app.services.settlement_confirm import confirm_dealer_settlement
 from app.services.settlement_query import get_settlement_lines, get_settlement_summary
 
 router = APIRouter()
@@ -36,7 +36,7 @@ def settlement_summary(
 ) -> ManagerSettlementSummary | DealerSettlementSummary:
     """Monthly settlement summary. Dealers get only their own row, without company revenue.
 
-    A confirmed month returns its snapshot (``is_final = true``).
+    Confirmed dealers' rows are their snapshot (``is_final = true``), others are live.
     """
     return get_settlement_summary(session, actor, month, clock.now())
 
@@ -58,15 +58,17 @@ def settlement_lines(
 
 
 @router.post(
-    "/settlements/{month}/confirm",
+    "/settlements/{month}/dealers/{dealer_id}/confirm",
     status_code=201,
     response_model=ManagerSettlementSummary,
 )
-def confirm_month(
+def confirm_dealer_month(
     actor: CurrentActor,
     session: DbSession,
     clock: CurrentClock,
     month: Annotated[Month, Path()],
+    dealer_id: Annotated[int, Path()],
 ) -> ManagerSettlementSummary:
-    """Confirm a month (manager only, from the 15th of the next month 00:00 KST, once)."""
-    return confirm_settlement(session, actor, month, clock.now())
+    """Confirm one dealer's month (manager only, from the 15th of the next month 00:00 KST,
+    once per (month, dealer)). Returns the updated month summary in the manager shape."""
+    return confirm_dealer_settlement(session, actor, month, dealer_id, clock.now())

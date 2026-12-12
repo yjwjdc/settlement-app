@@ -1,9 +1,13 @@
-"""Settlement confirmation (spec 6.7, 9 invariants 5-7, 10).
+"""Per-dealer settlement confirmation (spec 6.7, 9 invariants 5-7, 10).
 
-Confirming month ``M`` runs the calculation engine once over the whole month and stores the
-result as a snapshot (``settlements`` + ``settlement_dealer_results`` +
-``settlement_line_results``, display names included) in a single transaction. Any failure
-rolls the whole transaction back, so no partial snapshot is ever left behind.
+Confirming (month ``M``, dealer ``D``) runs the calculation engine for ``D`` only and stores
+the result as a snapshot (one ``settlements`` row + one ``settlement_dealer_results`` row +
+``D``'s ``settlement_line_results``, display names included) in a single transaction. Other
+dealers are untouched. Any failure rolls the whole transaction back, so no partial snapshot
+is ever left behind.
+
+Restricting the engine to one dealer does not change that dealer's amounts: minimum
+thresholds are per (dealer, pharma) and company revenue per line (spec 6.4, 6.6, 6.7).
 """
 
 from datetime import datetime
@@ -14,8 +18,8 @@ from sqlalchemy.orm import Session
 
 from app.actors import Actor
 from app.domain.months import confirmable_at
-from app.errors import AlreadyConfirmedError, ConfirmTooEarlyError, ForbiddenError
-from app.models import Settlement, SettlementDealerResult, SettlementLineResult
+from app.errors import AlreadyConfirmedError, ConfirmTooEarlyError, ForbiddenError, NotFoundError
+from app.models import Dealer, Settlement, SettlementDealerResult, SettlementLineResult
 from app.schemas import ManagerSettlementSummary
 from app.services.settlement_query import (
     calculate_month,
@@ -24,31 +28,42 @@ from app.services.settlement_query import (
 )
 
 
-def _is_confirmed(session: Session, month: str) -> bool:
-    return session.scalar(select(Settlement.id).where(Settlement.month == month)) is not None
+def _is_confirmed(session: Session, month: str, dealer_id: int) -> bool:
+    return (
+        session.scalar(
+            select(Settlement.id).where(
+                Settlement.month == month, Settlement.dealer_id == dealer_id
+            )
+        )
+        is not None
+    )
 
 
-def confirm_settlement(
-    session: Session, actor: Actor, month: str, now: datetime
+def confirm_dealer_settlement(
+    session: Session, actor: Actor, month: str, dealer_id: int, now: datetime
 ) -> ManagerSettlementSummary:
-    """Confirm ``month`` as ``actor`` at ``now`` and return the confirmed summary.
+    """Confirm ``dealer_id``'s ``month`` as ``actor`` at ``now``; return the month summary.
 
-    Raises ForbiddenError (not a manager), AlreadyConfirmedError (month already confirmed,
-    including a concurrent request that won the ``settlements.month`` unique index) and
-    ConfirmTooEarlyError (``now`` before the 15th of the next month, 00:00 KST).
+    Checks, in order: ForbiddenError (not a manager), NotFoundError (unknown dealer),
+    AlreadyConfirmedError ((month, dealer) already confirmed, including a concurrent request
+    that won the ``(month, dealer_id)`` unique index) and ConfirmTooEarlyError (``now``
+    before the 15th of the next month, 00:00 KST).
     """
     if not actor.is_manager:
         raise ForbiddenError("정산 확정 권한이 없습니다.")
-    if _is_confirmed(session, month):
+    if session.get(Dealer, dealer_id) is None:
+        raise NotFoundError("요청한 딜러를 찾을 수 없습니다.")
+    if _is_confirmed(session, month, dealer_id):
         raise AlreadyConfirmedError
     if now < confirmable_at(month):
         raise ConfirmTooEarlyError
 
     try:
-        data = calculate_month(session, month, None)
+        data = calculate_month(session, month, dealer_id)
 
         settlement = Settlement(
             month=month,
+            dealer_id=dealer_id,
             confirmed_at=to_db_datetime(now),
             confirmed_by_manager_id=actor.id,
         )
@@ -57,8 +72,14 @@ def confirm_settlement(
             session.flush()
         except IntegrityError:
             session.rollback()
-            # Another request confirmed the month after our pre-check (unique month).
-            if session.scalar(select(Settlement.id).where(Settlement.month == month)) is None:
+            # Another request confirmed this (month, dealer) after our pre-check (unique
+            # (month, dealer_id)). Re-read the committed state; any other violation re-raises.
+            existing = session.scalar(
+                select(Settlement.id).where(
+                    Settlement.month == month, Settlement.dealer_id == dealer_id
+                )
+            )
+            if existing is None:
                 raise
             raise AlreadyConfirmedError from None
 

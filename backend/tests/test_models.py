@@ -157,6 +157,7 @@ def _event(**overrides: object) -> Event:
 def _settlement(**overrides: object) -> Settlement:
     values: dict[str, object] = {
         "month": "2026-11",
+        "dealer_id": 1,
         "confirmed_at": datetime(2026, 12, 15, tzinfo=UTC),
         "confirmed_by_manager_id": 1,
     }
@@ -285,15 +286,37 @@ def test_special_rate_is_unique_per_pharma_and_grade(db_session: Session) -> Non
     _assert_rejected(db_session, lambda: SpecialRate(pharma_id=1, grade_id=1, rate_bp=1600))
 
 
-def test_settlement_month_is_unique(db_session: Session) -> None:
+def test_settlement_is_unique_per_month_and_dealer(db_session: Session) -> None:
     _add_masters(db_session)
     db_session.add(_settlement())
     db_session.flush()
     _assert_rejected(db_session, lambda: _settlement())
 
 
+def test_settlement_allows_other_dealer_or_other_month(db_session: Session) -> None:
+    """Change 3: one confirmation per (month, dealer), not per month."""
+    _add_masters(db_session)
+    db_session.add(Dealer(id=2, name="D2", dealer_type=DealerType.BUSINESS, grade_id=1))
+    db_session.flush()
+    db_session.add_all(
+        [
+            _settlement(),
+            _settlement(dealer_id=2),
+            _settlement(month="2026-10"),
+        ]
+    )
+    db_session.commit()
+
+    assert db_session.query(Settlement).count() == 3
+
+
+def test_settlement_requires_dealer(db_session: Session) -> None:
+    _add_masters(db_session)
+    _assert_rejected(db_session, lambda: _settlement(dealer_id=None))
+
+
 def test_settlement_month_unique_across_sessions(migrated_engine: Engine) -> None:
-    """Two independent transactions confirming the same month: the second one fails."""
+    """Two independent transactions confirming the same (month, dealer): the second fails."""
     factory = create_session_factory(migrated_engine)
     with factory() as first:
         _add_masters(first)
@@ -460,6 +483,7 @@ def test_line_result_checks(db_session: Session, overrides: dict[str, object]) -
         pytest.param(lambda: _prescription(dealer_id=99), id="prescription.dealer"),
         pytest.param(lambda: _prescription(product_id=99), id="prescription.product"),
         pytest.param(lambda: _settlement(confirmed_by_manager_id=99), id="settlement.confirmed_by"),
+        pytest.param(lambda: _settlement(dealer_id=99), id="settlement.dealer"),
     ],
 )
 def test_foreign_keys_are_enforced(db_session: Session, build: Callable[[], object]) -> None:
