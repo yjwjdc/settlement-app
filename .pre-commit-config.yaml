@@ -12,3 +12,22 @@ repos:
         name: ruff format --check (backend)
         args: [--check]
         files: ^backend/
+
+  # Frontend hooks use the tools installed in frontend/node_modules (run `npm ci` in
+  # frontend/ first), so versions always match package-lock.json and CI.
+  # `language: system` + `node` runs the JS entry points directly, which works the same
+  # on Windows and Unix (no shell, no .cmd shims). Paths are passed relative to the repo
+  # root; the tools resolve frontend/ config files from each file's location.
+  - repo: local
+    hooks:
+      - id: frontend-eslint
+        name: eslint (frontend)
+        entry: node frontend/node_modules/eslint/bin/eslint.js --config frontend/eslint.config.js --max-warnings=0
+        language: system
+        files: ^frontend/.*\.(ts|tsx)$
+      - id: frontend-prettier
+        name: prettier --check (frontend)
+        entry: node frontend/node_modules/prettier/bin/prettier.cjs --check --ignore-unknown --ignore-path frontend/.prettierignore
+        language: system
+        files: ^frontend/
+        exclude: ^frontend/package-lock\.json$
