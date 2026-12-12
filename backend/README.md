@@ -100,19 +100,38 @@ uvicorn app.main:create_app --factory --reload
 # 확인: GET http://127.0.0.1:8000/api/health -> {"status":"ok"}
 ```
 
-## API (Issue #5 범위)
+## API (Issue #5, #6 범위)
 
 | 메서드 | 경로 | 행위자 헤더 | 설명 |
 |---|---|---|---|
 | GET | `/api/actors` | 불필요 | `[{type, id, name}]` 정산담당자 → 딜러, 각 id순 |
-| GET | `/api/settlements?month=YYYY-MM` | 필수 | 월 예상 정산 요약. 딜러는 본인 1행, `company_revenue` 필드 없음 |
-| GET | `/api/settlements/lines?month=&dealer_id=&status=&page=&size=` | 필수 | 처방 라인 상세(처방월 = M 또는 제출월 = M·처방월 ≠ M), `size` 기본 50·최대 100 |
+| GET | `/api/settlements?month=YYYY-MM` | 필수 | 월 정산 요약(미확정: 예상, 확정: 스냅샷). 딜러는 본인 1행, `company_revenue` 필드 없음 |
+| GET | `/api/settlements/lines?month=&dealer_id=&status=&page=&size=` | 필수 | 처방 라인 상세(처방월 = M 또는 제출월 = M·처방월 ≠ M), `size` 기본 50·최대 100. 확정 월은 스냅샷 |
+| POST | `/api/settlements/{month}/confirm` | 필수(정산담당자) | 정산 확정 → 201 + 확정 요약(`is_final=true`) |
+| GET | `/api/rates?month=&pharma_id=&dealer_id=&page=&size=` | 필수 | (딜러, 상품)별 기본율·특별 수수료·이벤트 추가율·적용률. 정산담당자만 `company_rate` |
+| GET | `/api/pharma-companies` | 필수 | `[{id, name}]` 이름순 (필터 선택지) |
 
 - 행위자: `X-Actor-Type: MANAGER|DEALER`, `X-Actor-Id: <양의 정수>`. 누락·형식 오류·없는 행위자는 401 `UNAUTHENTICATED`.
   **헤더는 위조 가능하므로 보안 경계가 아니다(스펙 4.1).** 식별은 `app/actors.py`의 `get_current_actor` 한 곳에 모여 있어 인증 도입 시 교체한다.
 - 금액은 모두 `app.domain.settlement_engine.calculate_settlement` 결과다(`app/services/settlement_query.py`가 고정 횟수 쿼리로 데이터를 로드해 호출).
-- 확정·스냅샷·Clock은 #6 범위이며 현재 `is_final=false`, `confirmed_at=null`, `can_confirm=false`이다.
-- 딜러가 타인 `dealer_id`로 lines를 요청하면 존재 여부와 무관하게 403 `FORBIDDEN`, 정산담당자가 없는 `dealer_id`를 지정하면 404 `NOT_FOUND`.
+- 딜러가 타인 `dealer_id`로 lines·rates를 요청하면 존재 여부와 무관하게 403 `FORBIDDEN`, 정산담당자가 없는 `dealer_id`를 지정하면 404 `NOT_FOUND`(rates는 없는 `pharma_id`도 404).
+
+### 정산 확정 (스펙 6.7)
+
+- 현재 시각은 `app/clock.py`의 `get_clock` 의존성(Asia/Seoul, 실제 시각)으로 얻는다. 테스트는
+  `app.dependency_overrides[get_clock]`로 `FixedClock`을 주입한다(`tests/conftest.py`의 `clock` fixture).
+- 확정 가능 시각 = M 다음 달 15일 00:00 KST. 그 전이면 409 `CONFIRM_TOO_EARLY`, 이미 확정된 월은 409 `ALREADY_CONFIRMED`
+  (동시 요청이 `settlements.month` unique에 걸린 경우도 같은 오류), 딜러는 403 `FORBIDDEN`.
+- 계산과 스냅샷 저장(`settlements`, `settlement_dealer_results`, `settlement_line_results`)은 한 트랜잭션이며 실패 시 전부 롤백된다.
+- `confirmed_at`은 UTC로 저장하고 응답에서는 KST(`+09:00`)로 표시한다.
+- `can_confirm` = 정산담당자 && 미확정 && 현재 시각 ≥ `confirmable_at`.
+- 확정 월 조회는 스냅샷을 반환하므로 확정 후 추가된 딜러는 그 월 요약에 행이 없다.
+
+### 수수료율 조회 (스펙 6.8)
+
+- 적용률은 엔진의 `resolve_rate`, 이벤트 추가율은 `max_event_bonus`를 그대로 사용한다(정산 계산과 같은 규칙).
+- 비율은 퍼센트 문자열(소수 둘째 자리) 또는 `null`. `event_bonus_rate`는 M에 적용 가능한 이벤트가 없으면 `null`.
+- 정렬: 딜러 id → 제약사 id → 상품 id. 요청 페이지의 행만 계산한다.
 
 ## 검사
 
@@ -140,4 +159,4 @@ pre-commit run --all-files  # 수동 실행
 | 없는 경로 | 404 | `NOT_FOUND` |
 | 허용되지 않은 메서드 | 405 | `METHOD_NOT_ALLOWED` |
 | 처리되지 않은 예외 | 500 | `INTERNAL_ERROR` (상세는 서버 로그에만 기록) |
-| 도메인 오류 | 클래스별 | `app.errors.DomainError` 하위 클래스의 `code` |
+| 도메인 오류 | 클래스별 | `app.errors.DomainError` 하위 클래스의 `code` (`FORBIDDEN` 403, `NOT_FOUND` 404, `CONFIRM_TOO_EARLY`·`ALREADY_CONFIRMED` 409 등) |

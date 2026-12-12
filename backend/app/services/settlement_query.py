@@ -1,21 +1,27 @@
-"""Estimated settlement queries (spec 6.1-6.6, 8.1): load a month, run the engine, shape it.
+"""Settlement queries (spec 6.1-6.7, 8.1): estimated months and confirmed snapshots.
 
-Amounts always come from ``app.domain.settlement_engine.calculate_settlement``; this module
-only loads data and applies authorization, filtering and pagination.
+- Unconfirmed month: load the month, run ``calculate_settlement`` and shape the result
+  (``is_final = false``). Amounts always come from the engine.
+- Confirmed month (a ``settlements`` row exists): return the stored snapshot
+  (``is_final = true``) so later master or prescription changes never alter it
+  (invariant 5).
 
-Every request runs a fixed number of queries regardless of data size (no N+1): dealers
-with grade names, products, pharma companies, special rates, events overlapping the month
-and the month's prescriptions are each loaded with one statement.
+Authorization (#5) is identical for both: dealers see only their own data and never
+``company_revenue``.
+
+Every request runs a fixed number of queries regardless of data size (no N+1): each
+table needed is loaded with one statement.
 """
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.actors import Actor
 from app.domain.enums import LineStatus
-from app.domain.months import confirmable_at, month_date_range
+from app.domain.months import KST, confirmable_at, month_date_range, month_of
 from app.domain.settlement_engine import (
     DealerInput,
     EventInput,
@@ -35,6 +41,9 @@ from app.models import (
     PharmaCompany,
     Prescription,
     Product,
+    Settlement,
+    SettlementDealerResult,
+    SettlementLineResult,
     SpecialRate,
 )
 from app.schemas import (
@@ -51,7 +60,7 @@ from app.schemas import (
 
 
 @dataclass(frozen=True, slots=True)
-class _MonthData:
+class MonthData:
     dealers: dict[int, tuple[Dealer, str]]  # dealer id -> (dealer, grade name)
     products: dict[int, Product]
     pharmas: dict[int, PharmaCompany]
@@ -59,7 +68,7 @@ class _MonthData:
     result: SettlementResult
 
 
-def _calculate_month(session: Session, month: str, dealer_id: int | None) -> _MonthData:
+def calculate_month(session: Session, month: str, dealer_id: int | None) -> MonthData:
     """Load ``month`` (optionally one dealer only) and run the calculation engine.
 
     Restricting to one dealer does not change that dealer's amounts: minimum thresholds
@@ -142,7 +151,7 @@ def _calculate_month(session: Session, month: str, dealer_id: int | None) -> _Mo
             ),
         )
     )
-    return _MonthData(
+    return MonthData(
         dealers=dealers,
         products=products,
         pharmas=pharmas,
@@ -151,79 +160,138 @@ def _calculate_month(session: Session, month: str, dealer_id: int | None) -> _Mo
     )
 
 
-def get_settlement_summary(
-    session: Session, actor: Actor, month: str
-) -> ManagerSettlementSummary | DealerSettlementSummary:
-    """Monthly summary: every dealer for a manager, only the actor's own row for a dealer.
+# --- snapshot helpers ---------------------------------------------------------------
 
-    Confirmation (snapshot, Clock-based ``can_confirm``) is issue #6; until then every
-    month is an estimate and ``can_confirm`` is always false.
-    """
-    data = _calculate_month(session, month, None if actor.is_manager else actor.id)
+
+def find_settlement(session: Session, month: str) -> Settlement | None:
+    """The confirmation of ``month``, or ``None`` while it is still an estimate."""
+    return session.scalar(select(Settlement).where(Settlement.month == month))
+
+
+def to_db_datetime(value: datetime) -> datetime:
+    """Aware datetime -> naive UTC for storage (SQLite keeps no offset)."""
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
+def from_db_datetime(value: datetime) -> datetime:
+    """Stored datetime (naive UTC on SQLite) -> aware KST for responses."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(KST)
+
+
+def _can_confirm(actor: Actor, month: str, settlement: Settlement | None, now: datetime) -> bool:
+    """Manager, month not yet confirmed and its confirmable time reached (spec 6.7)."""
+    return actor.is_manager and settlement is None and now >= confirmable_at(month)
+
+
+# --- GET /api/settlements -----------------------------------------------------------
+
+
+def _shape_summary(
+    actor: Actor,
+    *,
+    month: str,
+    settlement: Settlement | None,
+    now: datetime,
+    rows: list[ManagerSettlementRow],
+) -> ManagerSettlementSummary | DealerSettlementSummary:
+    """Build the response; dealer responses are built without any company revenue field."""
     common = {
         "month": month,
-        "is_final": False,
+        "is_final": settlement is not None,
         "confirmable_at": confirmable_at(month),
-        "confirmed_at": None,
-        "can_confirm": False,
+        "confirmed_at": None if settlement is None else from_db_datetime(settlement.confirmed_at),
+        "can_confirm": _can_confirm(actor, month, settlement, now),
     }
-    totals = data.result.totals
-
+    totals = {
+        key: sum(getattr(row, key) for row in rows)
+        for key in ("prescription_total", "gross_payout", "income_tax", "local_tax", "net_payout")
+    }
     if not actor.is_manager:
         return DealerSettlementSummary(
             **common,
             rows=[
-                DealerSettlementRow(
-                    dealer_id=r.dealer_id,
-                    dealer_name=data.dealers[r.dealer_id][0].name,
-                    dealer_type=r.dealer_type,
-                    grade_name=data.dealers[r.dealer_id][1],
-                    prescription_total=r.prescription_total,
-                    gross_payout=r.gross_payout,
-                    income_tax=r.income_tax,
-                    local_tax=r.local_tax,
-                    net_payout=r.net_payout,
-                )
-                for r in data.result.dealers
+                DealerSettlementRow(**row.model_dump(exclude={"company_revenue"})) for row in rows
             ],
-            totals=DealerSettlementTotals(
-                prescription_total=totals.prescription_total,
-                gross_payout=totals.gross_payout,
-                income_tax=totals.income_tax,
-                local_tax=totals.local_tax,
-                net_payout=totals.net_payout,
-            ),
+            totals=DealerSettlementTotals(**totals),
         )
-
     return ManagerSettlementSummary(
         **common,
-        rows=[
-            ManagerSettlementRow(
-                dealer_id=r.dealer_id,
-                dealer_name=data.dealers[r.dealer_id][0].name,
-                dealer_type=r.dealer_type,
-                grade_name=data.dealers[r.dealer_id][1],
-                prescription_total=r.prescription_total,
-                gross_payout=r.gross_payout,
-                income_tax=r.income_tax,
-                local_tax=r.local_tax,
-                net_payout=r.net_payout,
-                company_revenue=r.company_revenue,
-            )
-            for r in data.result.dealers
-        ],
+        rows=rows,
         totals=ManagerSettlementTotals(
-            prescription_total=totals.prescription_total,
-            gross_payout=totals.gross_payout,
-            income_tax=totals.income_tax,
-            local_tax=totals.local_tax,
-            net_payout=totals.net_payout,
-            company_revenue=totals.company_revenue,
+            **totals, company_revenue=sum(row.company_revenue for row in rows)
         ),
     )
 
 
-def _authorized_dealer_id(actor: Actor, dealer_id: int | None) -> int | None:
+def _estimated_rows(
+    session: Session, month: str, dealer_id: int | None
+) -> list[ManagerSettlementRow]:
+    data = calculate_month(session, month, dealer_id)
+    return [
+        ManagerSettlementRow(
+            dealer_id=r.dealer_id,
+            dealer_name=data.dealers[r.dealer_id][0].name,
+            dealer_type=r.dealer_type,
+            grade_name=data.dealers[r.dealer_id][1],
+            prescription_total=r.prescription_total,
+            gross_payout=r.gross_payout,
+            income_tax=r.income_tax,
+            local_tax=r.local_tax,
+            net_payout=r.net_payout,
+            company_revenue=r.company_revenue,
+        )
+        for r in data.result.dealers
+    ]
+
+
+def _snapshot_rows(
+    session: Session, settlement: Settlement, dealer_id: int | None
+) -> list[ManagerSettlementRow]:
+    query = (
+        select(SettlementDealerResult)
+        .where(SettlementDealerResult.settlement_id == settlement.id)
+        .order_by(SettlementDealerResult.dealer_id)
+    )
+    if dealer_id is not None:
+        query = query.where(SettlementDealerResult.dealer_id == dealer_id)
+    return [
+        ManagerSettlementRow(
+            dealer_id=r.dealer_id,
+            dealer_name=r.dealer_name,
+            dealer_type=r.dealer_type,
+            grade_name=r.grade_name,
+            prescription_total=r.prescription_total,
+            gross_payout=r.gross_payout,
+            income_tax=r.income_tax,
+            local_tax=r.local_tax,
+            net_payout=r.net_payout,
+            company_revenue=r.company_revenue,
+        )
+        for r in session.scalars(query)
+    ]
+
+
+def get_settlement_summary(
+    session: Session, actor: Actor, month: str, now: datetime
+) -> ManagerSettlementSummary | DealerSettlementSummary:
+    """Monthly summary: every dealer for a manager, only the actor's own row for a dealer.
+
+    A confirmed month returns its snapshot; a dealer added after the confirmation has no
+    row in it.
+    """
+    dealer_id = None if actor.is_manager else actor.id
+    settlement = find_settlement(session, month)
+    rows = (
+        _estimated_rows(session, month, dealer_id)
+        if settlement is None
+        else _snapshot_rows(session, settlement, dealer_id)
+    )
+    return _shape_summary(actor, month=month, settlement=settlement, now=now, rows=rows)
+
+
+def authorized_dealer_id(actor: Actor, dealer_id: int | None) -> int | None:
     """Dealer whose lines may be returned; ``None`` means every dealer (manager only)."""
     if actor.is_manager:
         return dealer_id
@@ -234,27 +302,53 @@ def _authorized_dealer_id(actor: Actor, dealer_id: int | None) -> int | None:
     return actor.id
 
 
-def get_settlement_lines(
-    session: Session,
-    actor: Actor,
-    *,
-    month: str,
-    dealer_id: int | None,
-    status: LineStatus | None,
-    page: int,
-    size: int,
-) -> SettlementLinesPage:
-    """Prescription lines of ``month`` (spec 6.1) ordered by prescription month, dealer, id."""
-    target = _authorized_dealer_id(actor, dealer_id)
-    data = _calculate_month(session, month, target)
-    if target is not None and target not in data.dealers:
-        raise NotFoundError("요청한 딜러를 찾을 수 없습니다.")
+def _snapshot_lines(
+    session: Session, settlement: Settlement, dealer_id: int | None, status: LineStatus | None
+) -> list[SettlementLineItem]:
+    query = select(SettlementLineResult).where(SettlementLineResult.settlement_id == settlement.id)
+    if dealer_id is not None:
+        query = query.where(SettlementLineResult.dealer_id == dealer_id)
+    if status is not None:
+        query = query.where(SettlementLineResult.status == status)
+    items = [
+        SettlementLineItem(
+            prescription_id=r.prescription_id,
+            dealer_id=r.dealer_id,
+            dealer_name=r.dealer_name,
+            pharma_id=r.pharma_id,
+            pharma_name=r.pharma_name,
+            product_id=r.product_id,
+            product_name=r.product_name,
+            hospital_name=r.hospital_name,
+            prescription_date=r.prescription_date,
+            submitted_date=r.submitted_date,
+            prescription_month=month_of(r.prescription_date),
+            submitted_month=month_of(r.submitted_date),
+            quantity=r.quantity,
+            unit_price=r.unit_price,
+            prescription_amount=r.prescription_amount,
+            applied_rate=format_rate_bp(r.applied_rate_bp),
+            payout=r.payout,
+            status=r.status,
+        )
+        for r in session.scalars(query)
+    ]
+    # Same order as the engine: prescription month, dealer id, line id.
+    items.sort(key=lambda i: (i.prescription_month, i.dealer_id, i.prescription_id))
+    return items
 
-    # The engine already orders lines by (prescription month, dealer id, line id).
-    lines = [r for r in data.result.lines if status is None or r.status is status]
-    offset = (page - 1) * size
+
+def _estimated_lines(
+    session: Session, month: str, dealer_id: int | None, status: LineStatus | None
+) -> list[SettlementLineItem]:
+    data = calculate_month(session, month, dealer_id)
+    if dealer_id is not None and dealer_id not in data.dealers:
+        raise NotFoundError("요청한 딜러를 찾을 수 없습니다.")
     items: list[SettlementLineItem] = []
-    for r in lines[offset : offset + size]:
+    # The engine already orders lines by (prescription month, dealer id, line id).
+    for r in data.result.lines:
+        if status is not None and r.status is not status:
+            continue
         prescription = data.prescriptions[r.prescription_id]
         items.append(
             SettlementLineItem(
@@ -278,6 +372,37 @@ def get_settlement_lines(
                 status=r.status,
             )
         )
+    return items
+
+
+def get_settlement_lines(
+    session: Session,
+    actor: Actor,
+    *,
+    month: str,
+    dealer_id: int | None,
+    status: LineStatus | None,
+    page: int,
+    size: int,
+) -> SettlementLinesPage:
+    """Prescription lines of ``month`` (spec 6.1) ordered by prescription month, dealer, id.
+
+    A confirmed month returns its snapshot lines (``is_final = true``).
+    """
+    target = authorized_dealer_id(actor, dealer_id)
+    settlement = find_settlement(session, month)
+    if settlement is None:
+        lines = _estimated_lines(session, month, target, status)
+    else:
+        if target is not None and session.get(Dealer, target) is None:
+            raise NotFoundError("요청한 딜러를 찾을 수 없습니다.")
+        lines = _snapshot_lines(session, settlement, target, status)
+    offset = (page - 1) * size
     return SettlementLinesPage(
-        month=month, is_final=False, page=page, size=size, total=len(lines), items=items
+        month=month,
+        is_final=settlement is not None,
+        page=page,
+        size=size,
+        total=len(lines),
+        items=lines[offset : offset + size],
     )

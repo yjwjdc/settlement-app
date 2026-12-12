@@ -160,6 +160,27 @@ class SettlementResult:
 # --- rate resolution --------------------------------------------------------------
 
 
+def max_event_bonus(
+    *, month: str, product: ProductInput, events: Iterable[EventInput]
+) -> int | None:
+    """Largest bonus of the events applicable to ``product`` in ``month`` (spec 6.3).
+
+    An event applies when it belongs to the product's pharma, targets every product of
+    that pharma or this product, and its period (both ends inclusive) contains ``month``.
+    Returns ``None`` when no event applies.
+    """
+    return max(
+        (
+            e.bonus_rate_bp
+            for e in events
+            if e.pharma_id == product.pharma_id
+            and (e.product_id is None or e.product_id == product.id)
+            and is_month_in_range(month, e.start_month, e.end_month)
+        ),
+        default=None,
+    )
+
+
 def resolve_rate(
     *,
     month: str,
@@ -183,22 +204,14 @@ def resolve_rate(
         ),
         None,
     )
-    bonus = max(
-        (
-            e.bonus_rate_bp
-            for e in events
-            if e.pharma_id == product.pharma_id
-            and (e.product_id is None or e.product_id == product.id)
-            and is_month_in_range(month, e.start_month, e.end_month)
-        ),
-        default=0,
-    )
+    bonus = max_event_bonus(month=month, product=product, events=events)
+    bonus_bp = 0 if bonus is None else bonus
     rate = special if special is not None else product.base_rate_bp
     return RateBreakdown(
         base_rate_bp=product.base_rate_bp,
         special_rate_bp=special,
-        event_bonus_bp=bonus,
-        applied_rate_bp=None if rate is None else rate + bonus,
+        event_bonus_bp=bonus_bp,
+        applied_rate_bp=None if rate is None else rate + bonus_bp,
     )
 
 
