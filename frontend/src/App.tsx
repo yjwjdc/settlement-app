@@ -4,6 +4,7 @@ import type { Actor } from './api/client';
 import { getUserMessage } from './api/errors';
 import { fetchActors, type ActorOption } from './api/settlement';
 import { AppHeader } from './components/AppHeader';
+import { RatesView } from './features/rates/RatesView';
 import { SettlementSummary } from './features/settlement/SettlementSummary';
 import { loadStoredActor, storeActor } from './lib/actorStorage';
 import { previousMonthKst, systemClock, type Clock } from './lib/month';
@@ -89,15 +90,15 @@ function App({ now = systemClock }: AppProps) {
     selectTab(next.id);
   }
 
-  let summaryContent;
+  let tabContent;
   if (actorsResult === null) {
-    summaryContent = (
+    tabContent = (
       <p role="status" className="py-8 text-center text-slate-600">
         사용자 목록을 불러오는 중입니다.
       </p>
     );
   } else if (!actorsResult.ok) {
-    summaryContent = (
+    tabContent = (
       <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-4">
         <p>{getUserMessage(actorsResult.error)}</p>
         <button
@@ -110,13 +111,25 @@ function App({ now = systemClock }: AppProps) {
       </div>
     );
   } else if (actor === null) {
-    summaryContent = (
+    tabContent = (
       <p className="py-8 text-center text-slate-600">
-        사용자를 선택하면 정산 요약을 볼 수 있습니다.
+        {activeTab === 'summary'
+          ? '사용자를 선택하면 정산 요약을 볼 수 있습니다.'
+          : '사용자를 선택하면 수수료율을 볼 수 있습니다.'}
       </p>
     );
+  } else if (activeTab === 'rates') {
+    tabContent = (
+      <RatesView
+        key={`${actor.type}:${actor.id}`}
+        actor={actor}
+        month={month}
+        refreshToken={refreshToken}
+        actors={actorsResult.actors}
+      />
+    );
   } else {
-    summaryContent = (
+    tabContent = (
       <SettlementSummary
         key={`${actor.type}:${actor.id}|${month}`}
         actor={actor}
@@ -172,11 +185,7 @@ function App({ now = systemClock }: AppProps) {
           tabIndex={0}
           className="focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-600"
         >
-          {activeTab === 'summary' ? (
-            summaryContent
-          ) : (
-            <p className="py-8 text-center text-slate-600">수수료율 화면은 준비 중입니다.</p>
-          )}
+          {tabContent}
         </section>
       </main>
     </div>

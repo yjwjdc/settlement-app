@@ -499,10 +499,14 @@ describe('error and permission states', () => {
 });
 
 describe('tabs and responsive layout', () => {
-  it('keeps the rates tab as a placeholder and returns to the summary', async () => {
+  // #9 replaced the rates placeholder of #8 with the rates screen (spec 6.9 screen 2).
+  it('shows the rates screen instead of the summary and returns to the summary', async () => {
     mockApi({
       'GET /api/actors': actorsRoute,
       'GET /api/settlements': () => jsonResponse(200, managerSummary()),
+      'GET /api/pharma-companies': () => jsonResponse(200, []),
+      'GET /api/rates': () =>
+        jsonResponse(200, { month: '2026-11', page: 1, size: 50, total: 0, items: [] }),
     });
     renderApp();
     await selectActor('MANAGER:1');
@@ -510,7 +514,7 @@ describe('tabs and responsive layout', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: '수수료율' }));
     expect(screen.queryByRole('table')).toBeNull();
-    expect(screen.getByText('수수료율 화면은 준비 중입니다.')).toBeInTheDocument();
+    expect(await screen.findByText('표시할 수수료율이 없습니다.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: '정산 요약' }));
     expect(await screen.findByRole('table')).toBeInTheDocument();
   });

@@ -79,3 +79,8 @@ export function getUserMessage(error: unknown): string {
   if (error instanceof RequestCancelledError) return CANCELLED_MESSAGE;
   return FALLBACK_MESSAGE;
 }
+
+/** 401/403: shown as the "no permission" state instead of a retryable error. */
+export function isPermissionError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
