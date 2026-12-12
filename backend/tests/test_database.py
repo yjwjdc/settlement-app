@@ -11,6 +11,19 @@ from app.config import DEFAULT_DATABASE_URL, Settings
 from app.db import get_session
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+SPEC_TABLES = {
+    "managers",
+    "dealer_grades",
+    "dealers",
+    "pharma_companies",
+    "products",
+    "special_rates",
+    "events",
+    "prescriptions",
+    "settlements",
+    "settlement_dealer_results",
+    "settlement_line_results",
+}
 
 
 def test_test_database_is_separate_from_dev_database(settings: Settings) -> None:
@@ -42,8 +55,8 @@ def test_alembic_upgrade_head_succeeds_on_empty_database(tmp_path: Path) -> None
 
     engine = create_engine(url)
     try:
-        # No domain tables in this issue; only Alembic bookkeeping may exist.
+        # Issue #3: head creates exactly the spec section 7 tables (+ Alembic bookkeeping).
         tables = set(inspect(engine).get_table_names()) - {"alembic_version"}
-        assert tables == set()
+        assert tables == SPEC_TABLES
     finally:
         engine.dispose()

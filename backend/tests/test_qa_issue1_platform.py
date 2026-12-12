@@ -18,6 +18,19 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 DEV_DB = BACKEND_DIR / "settlement.db"
 ALLOWED_ORIGIN = "http://localhost:5173"
 DISALLOWED_ORIGIN = "http://evil.example.com"
+SPEC_TABLES = {
+    "managers",
+    "dealer_grades",
+    "dealers",
+    "pharma_companies",
+    "products",
+    "special_rates",
+    "events",
+    "prescriptions",
+    "settlements",
+    "settlement_dealer_results",
+    "settlement_line_results",
+}
 
 
 def _db_state(path: Path) -> tuple[bool, int, int]:
@@ -217,7 +230,8 @@ def test_alembic_upgrade_head_is_idempotent_on_empty_db(tmp_path: Path) -> None:
 
     engine = create_engine(url)
     try:
-        assert set(inspect(engine).get_table_names()) - {"alembic_version"} == set()
+        # Issue #3 added the spec section 7 tables; a second upgrade must not change them.
+        assert set(inspect(engine).get_table_names()) - {"alembic_version"} == SPEC_TABLES
     finally:
         engine.dispose()
     assert _db_state(DEV_DB) == before
