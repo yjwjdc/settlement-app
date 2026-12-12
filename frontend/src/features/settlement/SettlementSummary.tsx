@@ -85,6 +85,32 @@ export function SettlementSummary({ actor, month, refreshToken }: SettlementSumm
     focusRowControl(containerRef.current, dealerId);
   }, [result]);
 
+  // A reload that makes the target row no longer confirmable (already confirmed, can_confirm
+  // false, or gone) drops the target, so the dialog cannot come back later, and returns focus
+  // to that row. State is adjusted while rendering when `result` changes (no effect setState).
+  const targetStillConfirmable =
+    result?.ok === true &&
+    result.data.rows.some(
+      (row) => row.dealer_id === confirmTarget && 'can_confirm' in row && row.can_confirm === true,
+    );
+  const [seenResult, setSeenResult] = useState<LoadResult | null>(result);
+  const [droppedFocus, setDroppedFocus] = useState<{
+    dealerId: number;
+    result: LoadResult;
+  } | null>(null);
+  if (result !== seenResult) {
+    setSeenResult(result);
+    if (confirmTarget !== null && result !== null && !confirming && !targetStillConfirmable) {
+      setConfirmTarget(null);
+      setConfirmError(null);
+      setDroppedFocus({ dealerId: confirmTarget, result });
+    }
+  }
+  useEffect(() => {
+    if (droppedFocus && droppedFocus.result === result)
+      focusRowControl(containerRef.current, droppedFocus.dealerId);
+  }, [droppedFocus, result]);
+
   function openConfirm(dealerId: number) {
     if (confirmingRef.current) return;
     setSuccessMessage(null);
@@ -194,10 +220,15 @@ export function SettlementSummary({ actor, month, refreshToken }: SettlementSumm
     );
   }
 
-  const confirmRow =
+  const targetRow =
     confirmTarget !== null && result?.ok
       ? toSummaryView(result.data).rows.find((row) => row.dealerId === confirmTarget)
       : undefined;
+  // The dialog follows the latest server data: after a reload (e.g. header refresh) it stays
+  // open with the new values only while the server still says `can_confirm = true`. While a
+  // request is in flight it stays open regardless, so busy state and errors remain visible.
+  const confirmRow =
+    targetRow && (confirming || targetRow.canConfirm === true) ? targetRow : undefined;
 
   return (
     <div ref={containerRef}>
