@@ -1,12 +1,12 @@
 """Explicit request/response schemas of the settlement API (spec 8.1).
 
-Manager and dealer summaries are separate models: the dealer models have no
-``company_revenue`` field at all, so it can never leak into a dealer response
-(invariant 8). ``extra="forbid"`` keeps the two shapes mutually exclusive.
+Manager and dealer summaries (and rate items) are separate models: the dealer models have
+no ``company_revenue`` / ``company_rate`` field at all, so they can never leak into a
+dealer response (invariant 8). ``extra="forbid"`` keeps the two shapes mutually exclusive.
 """
 
 from datetime import date, datetime
-from typing import Annotated
+from typing import Annotated, overload
 
 from pydantic import AfterValidator, BaseModel, ConfigDict
 
@@ -21,6 +21,10 @@ DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
 
 
+@overload
+def format_rate_bp(rate_bp: int) -> str: ...
+@overload
+def format_rate_bp(rate_bp: int | None) -> str | None: ...
 def format_rate_bp(rate_bp: int | None) -> str | None:
     """Basis points as a percent string with two decimals (1250 -> ``"12.50"``)."""
     if rate_bp is None:
@@ -118,3 +122,47 @@ class SettlementLinesPage(_Response):
     size: int
     total: int
     items: list[SettlementLineItem]
+
+
+# --- GET /api/rates -----------------------------------------------------------------
+
+
+class DealerRateItem(_Response):
+    dealer_id: int
+    dealer_name: str
+    grade_name: str
+    pharma_id: int
+    pharma_name: str
+    product_id: int
+    product_name: str
+    base_rate: str | None
+    special_rate: str | None
+    event_bonus_rate: str | None
+    applied_rate: str | None
+
+
+class ManagerRateItem(DealerRateItem):
+    company_rate: str
+
+
+class _RatesPageBase(_Response):
+    month: str
+    page: int
+    size: int
+    total: int
+
+
+class DealerRatesPage(_RatesPageBase):
+    items: list[DealerRateItem]
+
+
+class ManagerRatesPage(_RatesPageBase):
+    items: list[ManagerRateItem]
+
+
+# --- GET /api/pharma-companies ------------------------------------------------------
+
+
+class PharmaCompanyResponse(_Response):
+    id: int
+    name: str

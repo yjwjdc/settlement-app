@@ -54,6 +54,22 @@ class NotFoundError(DomainError):
     message = "요청한 리소스를 찾을 수 없습니다."
 
 
+class ConfirmTooEarlyError(DomainError):
+    """The month's confirmable time (15th of the next month, 00:00 KST) has not come yet."""
+
+    status_code = 409
+    code = "CONFIRM_TOO_EARLY"
+    message = "아직 정산을 확정할 수 있는 시각이 아닙니다."
+
+
+class AlreadyConfirmedError(DomainError):
+    """The month is already confirmed (also raised for a concurrent duplicate request)."""
+
+    status_code = 409
+    code = "ALREADY_CONFIRMED"
+    message = "이미 확정된 정산입니다."
+
+
 def error_response(
     status_code: int, code: str, message: str, headers: Mapping[str, str] | None = None
 ) -> JSONResponse:

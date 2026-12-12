@@ -588,9 +588,9 @@ def test_month_without_prescriptions_dealer_gets_one_zero_row(
     ("method", "path"),
     [
         ("post", "/api/settlements/confirm"),
-        ("post", "/api/settlements/2026-11/confirm"),
-        ("get", "/api/rates"),
-        ("get", "/api/pharma-companies"),
+        # /api/settlements/{month}/confirm, /api/rates and /api/pharma-companies became
+        # in scope with issue #6 (spec 8) and are covered by test_settlement_confirm.py
+        # and test_rates_api.py.
     ],
 )
 def test_out_of_scope_endpoints_are_not_exposed(
