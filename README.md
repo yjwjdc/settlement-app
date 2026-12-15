@@ -71,3 +71,13 @@ npm run build
 
 - `docs/specs/settlement.md` — 승인된 스펙(규칙, API, 인수 조건)
 - `CLAUDE.md`, `.claude/` — AI에 준 규칙 파일, 에이전트 설정
+
+## (선택) 에이전트 모니터
+
+Claude Code 에이전트의 작업 상태를 브라우저에서 보는 개발용 도구입니다. 앱 실행에는 필요 없습니다.
+
+1. `.claude/settings.local.json`의 `hooks`에서 `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStart`, `SubagentStop`, `SessionEnd` 이벤트에 아래 명령을 등록하고 Claude Code를 다시 시작합니다.
+   `python -X utf8 "$CLAUDE_PROJECT_DIR/.claude/monitor/hook.py"`
+2. 저장소 루트에서 `python .claude/monitor/server.py`를 실행하고 http://127.0.0.1:8765 를 엽니다.
+
+로그(`.claude/monitor/events.jsonl`)에는 입력한 프롬프트의 앞 120자가 남으며, Git에는 올리지 않습니다.

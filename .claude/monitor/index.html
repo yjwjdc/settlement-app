@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Monitor</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 24px; background: #000; color: #eee; font: 14px/1.5 system-ui, "Pretendard", sans-serif; }
+  .panel { max-width: 1100px; margin: 0 auto; border: 1px solid #222; border-radius: 10px; padding: 16px; }
+  h1 { font-size: 16px; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: baseline; }
+  h1 small { font-size: 12px; color: #888; font-weight: 400; }
+  h2 { font-size: 14px; margin: 22px 0 8px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
+  .card { background: #1c1c1c; border-radius: 8px; padding: 12px 14px; border-left: 4px solid #444; min-height: 120px; }
+  .card .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .card .name { font-weight: 700; font-size: 15px; }
+  .card .task { font-size: 12px; color: #ccc; word-break: break-all; }
+  .card .meta { font-size: 11px; color: #888; margin-top: 6px; }
+  .card .wait { font-size: 11px; color: #aaa; margin-top: 6px; border-top: 1px dashed #333; padding-top: 6px; }
+  .badge { display: inline-block; font-size: 12px; padding: 1px 9px; border-radius: 999px; background: #262626; }
+  .s-작업중 { color: #22c55e; background: #052e16; box-shadow: inset 0 0 0 1px #16a34a; }  .c-작업중 { border-left-color: #22c55e; }
+  .s-멈춤의심 { color: #f59e0b; background: #2a1a02; box-shadow: inset 0 0 0 1px #d97706; } .c-멈춤의심 { border-left-color: #f59e0b; }
+  .s-중단됨 { color: #ef4444; background: #2a0a0a; box-shadow: inset 0 0 0 1px #dc2626; }  .c-중단됨 { border-left-color: #ef4444; }
+  .s-완료 { color: #93c5fd; background: #0b1b33; box-shadow: inset 0 0 0 1px #3b82f6; }   .c-완료 { border-left-color: #3b82f6; }
+  .s-대기중 { color: #e5e5e5; background: #3f3f46; box-shadow: inset 0 0 0 1px #71717a; }  .c-대기중 { border-left-color: #71717a; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; padding: 8px 12px;
+            background: #111; border-radius: 8px; font-size: 12px; color: #aaa; }
+  .legend .item { display: flex; align-items: center; gap: 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .scroll { max-height: 260px; overflow: auto; background: #111; border-radius: 12px; }
+  .scroll thead th { position: sticky; top: 0; background: #111; z-index: 1; }
+  th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid #1a1a1a; vertical-align: top; }
+  td.task { max-width: 460px; word-break: break-all; color: #ccc; }
+  pre { background: #2b2b2b; border-radius: 12px; padding: 14px 16px; margin: 0; max-height: 340px; overflow: auto;
+        font: 13px/1.7 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+  .foot { color: #777; font-size: 12px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="panel">
+  <h1>Agent Monitor <small id="now"></small></h1>
+
+  <div class="cards" id="cards"></div>
+  <div class="legend" id="legend"></div>
+
+  <h2>최근 작업</h2>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Agent</th><th>상태</th><th>작업</th><th>세션</th><th>시작</th><th>소요</th></tr></thead>
+    <tbody id="history"></tbody>
+  </table>
+  </div>
+
+  <h2>Live Console</h2>
+  <pre id="console"></pre>
+  <div class="foot" id="foot"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+function dur(sec) {
+  if (sec < 60) return sec + "초";
+  const m = Math.floor(sec / 60), s = sec % 60;
+  if (m < 60) return m + "분 " + s + "초";
+  return Math.floor(m / 60) + "시간 " + (m % 60) + "분";
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function badge(status) { return el("span", "badge s-" + status, status); }
+
+function renderCard(c) {
+  const box = el("div", "card c-" + c.status);
+  const head = el("div", "head");
+  head.appendChild(el("span", "name", c.agent));
+  head.appendChild(badge(c.status));
+  box.appendChild(head);
+
+  if (c.active.length) {
+    const r = c.active[0];
+    box.appendChild(el("div", "task", (r.stage ? "[" + r.stage + "] " : "") + (r.task || "(작업 설명 없음)")));
+    let meta = "경과 " + dur(r.duration) + " · 마지막 이벤트 " + dur(r.idle) + " 전";
+    if (r.tool_running) meta += " · 도구 실행 중";
+    meta += " · 세션 " + r.session;
+    if (c.active.length > 1) meta += " · 외 " + (c.active.length - 1) + "건";
+    box.appendChild(el("div", "meta", meta));
+  } else if (c.latest) {
+    const r = c.latest;
+    box.appendChild(el("div", "task", "최근: " + (r.task || "-")));
+    box.appendChild(el("div", "meta", r.status + " · " + r.last + " · " + dur(r.duration)));
+  } else {
+    box.appendChild(el("div", "meta", "기록 없음"));
+  }
+
+  for (const w of c.waiting) {
+    const deps = w.deps.length ? " (선행: " + w.deps.join(", ") + ")" : "";
+    box.appendChild(el("div", "wait", "위임 대기 [" + w.stage + "]" + deps));
+  }
+  return box;
+}
+
+function render(s) {
+  $("now").textContent = "갱신 " + s.now;
+  const cards = $("cards"); cards.replaceChildren();
+  for (const c of s.cards) cards.appendChild(renderCard(c));
+  const legend = $("legend"); legend.replaceChildren();
+  const rules = [
+    ["작업중", "최근 " + s.stall_min + "분 안에 이벤트"],
+    ["멈춤의심", s.stall_min + "분 넘게 이벤트 없음"],
+    ["중단됨", "세션 종료 또는 취소"],
+    ["완료", "응답 끝남 (10분간 표시)"],
+    ["대기중", "진행 중인 작업 없음"],
+  ];
+  for (const [name, desc] of rules) {
+    const item = el("span", "item");
+    item.appendChild(badge(name));
+    item.appendChild(el("span", "", desc));
+    legend.appendChild(item);
+  }
+
+  const body = $("history"); body.replaceChildren();
+  for (const r of s.history) {
+    const tr = el("tr");
+    tr.appendChild(el("td", "", r.agent));
+    const st = el("td"); st.appendChild(badge(r.status)); tr.appendChild(st);
+    tr.appendChild(el("td", "task", (r.stage ? "[" + r.stage + "] " : "") + (r.task || "-")));
+    tr.appendChild(el("td", "", r.session));
+    tr.appendChild(el("td", "", r.start));
+    tr.appendChild(el("td", "", dur(r.duration)));
+    body.appendChild(tr);
+  }
+
+  const con = $("console");
+  const atBottom = con.scrollTop + con.clientHeight >= con.scrollHeight - 20;
+  con.textContent = s.console.map((c) => c.t + " " + c.agent + " - " + c.text).join("\n") || "(이벤트 없음)";
+  if (atBottom) con.scrollTop = con.scrollHeight;
+
+  $("foot").textContent = "2초마다 자동 갱신 · 로그: " + s.log;
+}
+
+async function tick() {
+  try {
+    const res = await fetch("/api/state", { cache: "no-store" });
+    const s = await res.json();
+    if (s.error) throw new Error(s.error);
+    render(s);
+  } catch (e) {
+    $("foot").textContent = "상태를 불러오지 못했습니다(" + e.message + "). server.py가 실행 중인지 확인하세요.";
+  }
+}
+tick();
+setInterval(tick, 2000);
+</script>
+</body>
+</html>

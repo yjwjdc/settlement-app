@@ -1,0 +1,7 @@
+# Agent monitor log (contains prompt excerpts)
+.claude/monitor/events.jsonl
+
+# Tool caches
+.mypy_cache/
+.ruff_cache/
+__pycache__/
