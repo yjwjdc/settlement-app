@@ -72,3 +72,9 @@ npm run build
 - `docs/specs/settlement.md` — 승인된 스펙(규칙, API, 인수 조건)
 - `CLAUDE.md`, `.claude/` — AI에 준 규칙 파일, 에이전트 설정
 - `.claude/monitor/` — (선택) 에이전트 작업 상태를 보는 개발용 화면. 앱 실행과 무관하며, 쓰려면 Claude Code hook에 `hook.py`를 등록하고 `server.py`를 실행합니다
+
+## 에이전트 모니터
+
+역할별 Claude Code 에이전트(orchestrator, backend, frontend, qa, reviewer)의 작업 상태를 실시간으로 보는 개발용 화면입니다.
+
+![에이전트별 상태, 최근 작업, 실시간 로그를 보여 주는 에이전트 모니터 화면](docs/images/agent-monitor.png)
